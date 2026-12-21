@@ -76,7 +76,7 @@ export function parsePgUrl(raw: string, source = 'Postgres URL'): ParsedPgUrl {
   const at = authority.lastIndexOf('@');
   if (at >= 0 && authority.slice(0, at).includes(':')) {
     throw new SpannerConfigError(
-      `The ${source} contains a password (user:password@host). SpannerCG stores this URL in plain config and ` +
+      `The ${source} contains a password (user:password@host). SpannerCG may store this URL in plain config and ` +
         `shows it in status output, so it refuses URLs with credentials. ${PASSWORD_HINT}`
     );
   }
@@ -89,7 +89,7 @@ export function parsePgUrl(raw: string, source = 'Postgres URL'): ParsedPgUrl {
   for (const key of url.searchParams.keys()) {
     if (key.toLowerCase() === 'password') {
       throw new SpannerConfigError(
-        `The ${source} contains a password (?password=…). SpannerCG stores this URL in plain config and shows it ` +
+        `The ${source} contains a password (?password=…). SpannerCG may store this URL in plain config and shows it ` +
           `in status output, so it refuses URLs with credentials. ${PASSWORD_HINT}`
       );
     }

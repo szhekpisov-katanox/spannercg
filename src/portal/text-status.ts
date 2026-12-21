@@ -184,7 +184,7 @@ export function renderRepoDetail(repo: RepoSummary, data: PortalData): string {
   if (!isOmni && data.instance.project && data.instance.project !== '—') {
     lines.push(`  GCP project:      ${data.instance.project}`);
   }
-  lines.push(`  Spanner instance: ${instLabel}`);
+  lines.push(`  ${data.instance.backend === 'postgres' ? 'PostgreSQL:      ' : 'Spanner instance:'} ${instLabel}`); // pg-fork: postgres backend
   lines.push(`  Graph database:   ${identity.graphDatabase}`);
   lines.push('');
   lines.push('Scale:');

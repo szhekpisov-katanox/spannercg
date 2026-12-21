@@ -61,7 +61,7 @@ Full parity with the Spanner backends: graph store, catalog, setup, index, sync,
 
 ## Hook inventory
 
-There are 40 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
+There are 42 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
 
 | File | Lines | What |
 |---|---|---|
@@ -72,8 +72,8 @@ There are 40 marked lines in `src`, plus 1 in `__tests__/architecture-guards.tes
 | `src/db/spanner-preflight.ts` | 3 | import; `authErrorHint` and `classifySpannerError` give Postgres advice (never gcloud/Omni) |
 | `src/bin/codegraph.ts` | 6 | `--backend` option text; new `--url` option; `setup --backend postgres` dispatch; wizard menu entry and its dispatch; `index` bind prompt omits the meaningless `project default` |
 | `src/portal/collect.ts` | 6 | postgres renders like omni (endpoint label, no project) but keeps `backend: 'postgres'` and never gets edition `OMNI` (two functions × three lines) |
-| `src/portal/text-status.ts` | 2 | label as omni |
-| `src/portal/render.ts` | 1 | label as omni |
+| `src/portal/text-status.ts` | 3 | label as omni; the repo card's location line reads `PostgreSQL:`, not `Spanner instance:` |
+| `src/portal/render.ts` | 2 | label as omni; the footer says "served from PostgreSQL" (an HTML comment carries the marker) |
 | `src/mcp/repo-router.ts` | 3 | label as omni; no stale repo-list cache on outage, as on omni |
 | `__tests__/architecture-guards.test.ts` | 1 | `pg-*` files are allowed to read `.endpoint` |
 
@@ -84,6 +84,16 @@ There are 40 marked lines in `src`, plus 1 in `__tests__/architecture-guards.tes
 - **`setup/omni.ts` `validateSetupFlags`:** it would reject `--backend postgres`, but the setup hook runs first.
 - **`wizard.ts` / `engineer.ts`:** the "switch from Omni?" confirmations do not fire when the current config is postgres. Running the Cloud flows simply switches the config, and `writeGlobalConfig` drops the postgres endpoint. `engineer.probeRemedy` is only reached on the Cloud connect flow.
 - **`spanner-config.ts` and `attach-resolver.ts`:** these reach postgres through `resolveConnectionProfile` / `fromConnectionProfile`, which are hooked.
+
+### Error messages carry their own advice
+
+Several upstream callers print only `err.message`, framed as an outage: `repos`, cross-repo `explore`, and `sync`. So `asPgBackendError` puts the fix in the message itself:
+- a missing or wrong password says to set `PGPASSWORD` or `~/.pgpass`;
+- an unreachable server asks whether PostgreSQL is running.
+
+Node's dual-stack connect to `localhost` throws an `AggregateError` with an empty message. The wrapper uses its members' messages instead.
+
+Separately, `status` reports a `SpannerConfigError` (such as the stale-env guard) as an unhandled rejection. That is upstream behaviour: an invalid Cloud/Omni env config does the same, and exits 0. It is left alone.
 
 ### One upstream test, kept green by wording
 
@@ -108,7 +118,7 @@ If upstream changes that test, the expectation goes back to the plan's rule: the
 5. Run the full journey against `postgres:16` (see docs/postgres.md), then `npm test`.
 6. Check that the counts still match:
    ```sh
-   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (40)
+   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (42)
    git diff --stat upstream/main -- $(git diff --name-only upstream/main -- src | grep -v '/pg-')
    ```
    The diff should be about 150 changed lines or fewer.

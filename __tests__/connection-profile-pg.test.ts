@@ -154,6 +154,35 @@ describe('error guidance hooks', () => {
   });
 });
 
+describe('Postgres error messages carry their own advice (upstream prints only the message)', () => {
+  it('dual-stack connect AggregateError: never an empty message', () => {
+    const agg = Object.assign(new AggregateError([
+      Object.assign(new Error('connect ECONNREFUSED ::1:5499'), { code: 'ECONNREFUSED' }),
+      Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5499'), { code: 'ECONNREFUSED' }),
+    ], ''), { code: 'ECONNREFUSED' });
+    const e = asPgBackendError(agg);
+    expect(e.grpcCode).toBe(14);
+    expect(e.message).toMatch(/ECONNREFUSED ::1:5499; connect ECONNREFUSED 127\.0\.0\.1:5499\. Is PostgreSQL running/);
+  });
+
+  it('no password configured → login guidance, code 16', () => {
+    const e = asPgBackendError(new Error('SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string'));
+    expect(e.grpcCode).toBe(16);
+    expect(e.message).toMatch(/none is set: set PGPASSWORD.*~\/\.pgpass/);
+    expect(authErrorHint(e)).toMatch(/PGPASSWORD/);
+  });
+
+  it('wrong password → the server text, its SQLSTATE, then the fix', () => {
+    const e = asPgBackendError(Object.assign(new Error('password authentication failed for user "u"'), { code: '28P01' }));
+    expect(e.message).toBe('password authentication failed for user "u" (SQLSTATE 28P01). Check the password in PGPASSWORD or ~/.pgpass (chmod 0600).');
+  });
+
+  it('other errors keep their text unchanged', () => {
+    expect(asPgBackendError(Object.assign(new Error('relation "x" does not exist'), { code: '42P01' })).message)
+      .toBe('relation "x" does not exist (SQLSTATE 42P01)');
+  });
+});
+
 describe('store factory hooks route postgres to the Pg stores (lazy: no connection made)', () => {
   it('SpannerStore.open / RegistryStore.open', async () => {
     const g = SpannerStore.open({ backend: 'postgres', instance: 'default', database: 'cg-x', endpoint: URL_ });
@@ -185,5 +214,7 @@ describe('display hooks: postgres renders like omni (endpoint label, no project)
     const html = renderPortal(data);
     expect(html).toContain('postgres @ localhost:5432/graphs');
     expect(html).not.toContain('OMNI');
+    expect(html).toContain('served from PostgreSQL');
+    expect(html).not.toContain('Cloud Spanner');
   });
 });

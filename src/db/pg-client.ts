@@ -211,20 +211,48 @@ export function pgErrorToGrpcCode(err: unknown): number | undefined {
     }
     if (code.startsWith('08')) return 14; // connection_exception class
   }
-  const msg = typeof e?.message === 'string' ? e.message : '';
+  const msg = driverMessage(err);
   if (/timeout exceeded when trying to connect|Connection terminated|connect ECONNREFUSED/i.test(msg)) return 14;
+  // No password supplied while the server asks for one (SCRAM/md5): the
+  // driver fails before any SQLSTATE exists.
+  if (NO_PASSWORD.test(msg)) return 16;
   return undefined;
+}
+
+const NO_PASSWORD = /client password must be a string|password authentication failed|no password (was )?supplied/i;
+
+/** The driver's message. Node's dual-stack connect (`localhost` → ::1 and
+ *  127.0.0.1) throws an AggregateError whose own message is empty: use its
+ *  members' messages instead. */
+function driverMessage(err: unknown): string {
+  const own = err instanceof Error ? err.message : String(err ?? '');
+  const parts = (err as { errors?: unknown })?.errors;
+  if (own.trim() === '' && Array.isArray(parts) && parts.length > 0) {
+    return parts.map((p) => (p instanceof Error ? p.message : String(p))).join('; ');
+  }
+  return own;
+}
+
+/** Advice carried IN the message: upstream callers (repos, explore, sync)
+ *  print the message alone, framed as an outage. */
+function adviceFor(grpcCode: number | undefined, msg: string): string {
+  if (grpcCode === 16) {
+    return NO_PASSWORD.test(msg) && /must be a string|no password/i.test(msg)
+      ? 'PostgreSQL asked for a password, but none is set: set PGPASSWORD, or add a line for this host to ~/.pgpass (chmod 0600).'
+      : `${msg}. Check the password in PGPASSWORD or ~/.pgpass (chmod 0600).`;
+  }
+  if (grpcCode === 14) return `${msg || 'connection failed'}. Is PostgreSQL running and reachable at that host and port?`;
+  return msg;
 }
 
 /** Wrap a driver failure in the typed error the upstream layers classify. */
 export function asPgBackendError(err: unknown): SpannerBackendError {
   if (err instanceof SpannerBackendError) return err;
-  const msg = err instanceof Error ? err.message : String(err);
+  const grpcCode = pgErrorToGrpcCode(err);
+  const raw = driverMessage(err);
   const sqlstate = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined;
-  const wrapped = new SpannerBackendError(
-    sqlstate && /^[0-9A-Z]{5}$/.test(sqlstate) ? `${msg} (SQLSTATE ${sqlstate})` : msg,
-    pgErrorToGrpcCode(err)
-  );
+  const base = sqlstate && /^[0-9A-Z]{5}$/.test(sqlstate) ? `${raw} (SQLSTATE ${sqlstate})` : raw;
+  const wrapped = new SpannerBackendError(adviceFor(grpcCode, base), grpcCode);
   // Upstream sites read `.code` as well as `.grpcCode` (RegistryStore.openOrCreate,
   // ensureRepo). Mirror the gRPC code there too.
   if (wrapped.grpcCode !== undefined) Object.assign(wrapped, { code: wrapped.grpcCode });
