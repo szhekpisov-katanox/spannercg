@@ -1276,7 +1276,8 @@ export class PgStore implements PublicShape<SpannerStore> {
    *  transaction. Spanner's read lock covers an ABSENT row too. `FOR UPDATE`
    *  alone does not, so an advisory lock on (schema, key) does that job. */
   private async lockMetadataKey(c: PgPoolClient, key: string): Promise<string | null> {
-    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${this.schema}\u0000${key}`]);
+    // Schema ids never contain '/', so it separates unambiguously (text cannot carry NUL).
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${this.schema}/${pgText(key)}`]);
     const res = await c.query<{ value: string }>('SELECT value FROM project_metadata WHERE key = $1 FOR UPDATE', [key]);
     return res.rows[0]?.value ?? null;
   }

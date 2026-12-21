@@ -170,6 +170,19 @@ describePg('PgStore graph ops (gql* parity with GQL semantics)', () => {
     expect(Object.fromEntries(counts)).toEqual({ i: 2, j: 1 });
   });
 
+  it('metadata CAS: serializes concurrent writers on one key, including an absent row', async () => {
+    expect(await store.getMetadata('cas-key')).toBeNull();
+    // Ten racers all expect "absent"; exactly one may win.
+    const wins = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      store.casMetadata('cas-key', `v${i}`, (cur) => cur === null)));
+    expect(wins.filter(Boolean)).toHaveLength(1);
+    expect(await store.getMetadata('cas-key')).toMatch(/^v\d$/);
+    expect(await store.stampMetadataAtomic({ a: '1', b: '2' }, { key: 'cas-key', expect: (c) => c === 'nope' })).toBe(false);
+    expect(await store.getMetadata('a')).toBeNull();
+    expect(await store.stampMetadataAtomic({ a: '1', b: '2' }, { key: 'cas-key', expect: (c) => c !== null })).toBe(true);
+    expect([await store.getMetadata('a'), await store.getMetadata('b')]).toEqual(['1', '2']);
+  });
+
   it('gqlSynthEdges / gqlHeuristicTouchIds: heuristic caller/callee kinds only', async () => {
     const synth = await store.gqlSynthEdges(['b', 'k']);
     expect(synth.map((e) => `${e.source}-${e.kind}->${e.target}:${e.sourceName}>${e.targetName}`)).toEqual([
