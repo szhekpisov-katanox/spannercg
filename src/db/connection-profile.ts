@@ -15,8 +15,9 @@
 
 import * as fs from 'fs';
 import { globalConfigPath } from '../setup/global-config';
+import * as pgProfile from './pg-profile'; // pg-fork: postgres backend hooks
 
-export type SpannerBackendKind = 'cloud' | 'omni';
+export type SpannerBackendKind = 'cloud' | 'omni' | 'postgres'; // pg-fork: postgres backend
 
 export type SpannerConnectionProfile =
   | {
@@ -29,7 +30,8 @@ export type SpannerConnectionProfile =
       readonly endpoint: string;
       readonly project: 'default';
       readonly instance: 'default';
-    };
+    }
+  | pgProfile.PgConnectionProfile; // pg-fork: postgres backend
 
 export interface ResolvedConnectionProfile {
   readonly profile: SpannerConnectionProfile;
@@ -219,6 +221,7 @@ export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
 export function resolveConnectionProfile(
   env: NodeJS.ProcessEnv = process.env
 ): ResolvedConnectionProfile | null {
+  const pg = pgProfile.resolvePgConnectionProfile(env); if (pg) return pg; // pg-fork: postgres backend
   for (const key of REMOVED_REGISTRY_ENV_VARS) {
     const val = env[key]?.trim();
     if (val) {
@@ -395,6 +398,7 @@ export interface SpannerCoordsLike {
  * `endpoint` alone (an `endpoint` without `backend: 'omni'` throws `SpannerConfigError`).
  */
 export function toConnectionProfile(cfg: SpannerCoordsLike): SpannerConnectionProfile {
+  const pg = pgProfile.pgToConnectionProfile(cfg); if (pg) return pg; // pg-fork: postgres backend
   const backend: SpannerBackendKind = cfg.backend ?? 'cloud';
   if (backend !== 'cloud' && backend !== 'omni') {
     throw new SpannerConfigError(`Invalid Spanner backend "${String(backend)}": expected "cloud" or "omni".`);
@@ -447,6 +451,7 @@ export function fromConnectionProfile(
   database?: string;
   endpoint?: string;
 } {
+  const pg = pgProfile.pgFromConnectionProfile(profile, database); if (pg) return pg; // pg-fork: postgres backend
   if (profile.backend === 'omni') {
     return {
       backend: 'omni',
@@ -483,6 +488,7 @@ export function formatSpannerBackendLabel(
   opts?: { bareInstance?: boolean }
 ): string {
   if (!cfgOrProfile) return 'unknown Spanner backend';
+  const pg = pgProfile.pgBackendLabel(cfgOrProfile); if (pg) return pg; // pg-fork: postgres backend
   try {
     const profile = toConnectionProfile(cfgOrProfile);
     if (profile.backend === 'omni') {
@@ -526,6 +532,7 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     throw new SpannerConfigError('Invalid SPANNERCG_PUSHW_PROFILE payload: expected a JSON object.');
   }
   const obj = parsed as Record<string, unknown>;
+  const pg = pgProfile.pgParsePushWorkerProfile(obj); if (pg) return pg; // pg-fork: postgres backend
   if (obj.backend !== 'cloud' && obj.backend !== 'omni') {
     throw new SpannerConfigError(
       `Invalid backend in SPANNERCG_PUSHW_PROFILE: expected "cloud" or "omni", got "${String(obj.backend)}".`

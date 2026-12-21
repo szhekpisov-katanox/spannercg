@@ -846,7 +846,8 @@ program
   .command('setup')
   .description('Guided setup of the codebase-knowledge backend (Google Cloud Spanner or local Spanner Omni)')
   .option('--reconfigure', 'Re-ask for the connection settings even when this machine is already configured')
-  .option('--backend <backend>', 'Backend kind: "cloud" or "omni"')
+  .option('--backend <backend>', 'Backend kind: "cloud", "omni" or "postgres"') // pg-fork: postgres backend
+  .option('--url <postgres-url>', 'PostgreSQL URL for --backend postgres (no password: use PGPASSWORD or ~/.pgpass)') // pg-fork: postgres backend
   .option('--endpoint <host:port>', 'Local Spanner Omni loopback endpoint (e.g. localhost:15000)')
   .option('--project <id>', 'Google Cloud project id (for --backend cloud)')
   .option('--instance <id>', 'Google Cloud Spanner instance id (for --backend cloud)')
@@ -861,6 +862,7 @@ program
     registryDb?: string;
     provision?: boolean;
   }) => {
+    if (opts.backend === 'postgres') return (await import('../setup/pg-setup')).runPgSetupCli(opts); // pg-fork: postgres backend
     const { validateSetupFlags, runOmniSetup } = await import('../setup/omni');
     const validated = validateSetupFlags(opts);
     if (!validated.ok) {
@@ -913,9 +915,11 @@ program
           { value: 'connect', label: 'Connect this machine to my team’s shared instance', hint: 'engineer — read the shared graphs, no provisioning' },
           { value: 'provision', label: 'Provision or manage the shared instance', hint: 'platform team — create/verify the Spanner instance' },
           { value: 'omni', label: 'Use local Spanner Omni (Docker on this machine)', hint: 'single-machine local Spanner — no GCP project or ADC needed' },
+          { value: 'postgres', label: 'Use PostgreSQL', hint: 'any reachable PostgreSQL 14+ — no GCP project or Docker Spanner needed' }, // pg-fork: postgres backend
         ],
       });
       if (clack.isCancel(picked)) return;
+      if (picked === 'postgres') return (await import('../setup/pg-setup')).runPgSetupCli(opts); // pg-fork: postgres backend
       mode = picked as 'connect' | 'provision' | 'omni';
     }
 
@@ -1308,7 +1312,7 @@ async function indexPreflight(
     if (!repoId && opts.interactive) {
       const fallbackId = path.basename(path.resolve(projectPath)).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
       const suggested = gitOriginSlug(projectPath) ?? fallbackId;
-      clack.log.info(`Backend: ${formatSpannerBackendLabel(coords)}${coords.gcpProjectId && coords.backend !== 'omni' ? ` · project ${coords.gcpProjectId}` : ''}   (machine config from setup)`);
+      clack.log.info(`Backend: ${formatSpannerBackendLabel(coords)}${coords.gcpProjectId && coords.backend !== 'omni' && coords.backend !== 'postgres' ? ` · project ${coords.gcpProjectId}` : ''}   (machine config from setup)`); // pg-fork: postgres backend
       const ok = await clack.confirm({
         message: `Publish this repo's codebase knowledge as "${suggested}" (database ${defaultSpannerDatabaseId(suggested)})?`,
         initialValue: true,

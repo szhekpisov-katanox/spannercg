@@ -136,7 +136,7 @@ export class RepoRouter {
 
   /** The instance the router serves, for display (`omni @ <endpoint>` on Omni). */
   get instanceLabel(): string {
-    return isOmniConfig(this.reg) ? formatSpannerBackendLabel(this.reg) : this.reg.instance;
+    return isOmniConfig(this.reg) || this.reg.backend === 'postgres' ? formatSpannerBackendLabel(this.reg) : this.reg.instance; // pg-fork: postgres backend
   }
 
   /** Kick off a background list fetch so the served-repo list is warm by the
@@ -184,7 +184,7 @@ export class RepoRouter {
         this.listCache = { at: nowMs(), repos };
         return repos;
       } catch (err) {
-        if (this.listCache && !isOmniConfig(this.reg)) return this.listCache.repos;
+        if (this.listCache && !isOmniConfig(this.reg) && this.reg.backend !== 'postgres') return this.listCache.repos; // pg-fork: postgres backend: no stale cache, like omni
         throw new RegistryUnavailableError(
           `The shared instance's registry (${this.instanceLabel}) is unreachable right now: ${err instanceof Error ? err.message : String(err)}`
         );
@@ -213,7 +213,7 @@ export class RepoRouter {
       // Serve a stale cache if we have one on Cloud (a transient blip shouldn't
       // drop cross-repo); on local Spanner Omni, a stopped local container must
       // surface immediately rather than masking the outage behind a stale cache.
-      if (this.listCache && !isOmniConfig(this.reg)) return this.listCache.repos;
+      if (this.listCache && !isOmniConfig(this.reg) && this.reg.backend !== 'postgres') return this.listCache.repos; // pg-fork: postgres backend: no stale cache, like omni
       throw new RegistryUnavailableError(
         `The shared instance's registry (${this.instanceLabel}) is unreachable right now: ${err instanceof Error ? err.message : String(err)}`
       );

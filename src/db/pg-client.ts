@@ -229,6 +229,8 @@ export function asPgBackendError(err: unknown): SpannerBackendError {
   // ensureRepo). Mirror the gRPC code there too.
   if (wrapped.grpcCode !== undefined) Object.assign(wrapped, { code: wrapped.grpcCode });
   if (sqlstate) Object.assign(wrapped, { sqlstate });
+  // Lets the upstream hint/classifier hooks give Postgres advice, not gcloud/Omni advice.
+  Object.assign(wrapped, { pgBackend: true });
   return wrapped;
 }
 

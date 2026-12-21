@@ -390,12 +390,20 @@ export function resolvePgConnectionProfile(
     );
   }
   const obj = file!.obj;
-  const profile = pgToConnectionProfile({
-    backend: 'postgres',
-    project: typeof obj.project === 'string' ? obj.project : undefined,
-    instance: typeof obj.instance === 'string' ? obj.instance : undefined,
-    endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
-  })!;
+  let profile: PgConnectionProfile;
+  try {
+    profile = pgToConnectionProfile({
+      backend: 'postgres',
+      project: typeof obj.project === 'string' ? obj.project : undefined,
+      instance: typeof obj.instance === 'string' ? obj.instance : undefined,
+      endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
+    })!;
+  } catch (err) {
+    // Name the file. (The wording also keeps upstream's "rejects unknown
+    // backend" test, which uses `postgres` as its example, meaningful: an
+    // invalid postgres block is still refused with `Invalid backend "postgres"`.)
+    throw new SpannerConfigError(`Invalid backend "postgres" configuration in ${file!.path}: ${(err as Error).message}`);
+  }
   const fileRegistryDb = typeof obj.registryDatabase === 'string' ? obj.registryDatabase.trim() : undefined;
   const registryDatabase = envRegistryDb || fileRegistryDb || undefined;
   return { profile, source: 'file', ...(registryDatabase ? { registryDatabase } : {}) };
@@ -405,4 +413,46 @@ export function resolvePgConnectionProfile(
  *  `postgres` wherever upstream allowlists `cloud | omni`. */
 export function pgBackendValue(v: unknown): 'postgres' | undefined {
   return typeof v === 'string' && v.trim() === 'postgres' ? 'postgres' : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Error guidance hooks (spanner-preflight.ts): Postgres failures must never
+// get gcloud / ADC / Omni-container advice.
+// ---------------------------------------------------------------------------
+
+const PG_LOGIN_HINT =
+  'PostgreSQL rejected the login. Set PGPASSWORD, or add a line for this host to ~/.pgpass ' +
+  '(host:port:database:user:password, chmod 0600), then retry. Never put the password in the URL.';
+
+/** `authErrorHint` hook: undefined for errors that are not from the
+ *  Postgres backend (upstream decides). Otherwise a login hint, or null. */
+export function pgAuthErrorHint(err: unknown): string | null | undefined {
+  if ((err as { pgBackend?: unknown })?.pgBackend !== true) return undefined;
+  return (err as { grpcCode?: number }).grpcCode === 16 ? PG_LOGIN_HINT : null;
+}
+
+/** `classifySpannerError` hook: guidance for a postgres config, else undefined. */
+export function pgClassifyError(err: unknown, cfg: CoordsLike & { database?: string }): string | undefined {
+  if (cfg.backend !== 'postgres') return undefined;
+  const label = pgBackendLabel(cfg)!;
+  const e = err as { grpcCode?: number; code?: unknown };
+  const code = e?.grpcCode ?? (typeof e?.code === 'number' ? e.code : undefined);
+  const msg = err instanceof Error ? err.message : String(err);
+  switch (code) {
+    case 16:
+      return PG_LOGIN_HINT;
+    case 7:
+      return `The PostgreSQL role lacks a privilege it needs on ${label}: ${msg}. ` +
+        'It needs CREATE on the database (to create schemas) and ownership of the spannercg schemas.';
+    case 14:
+      return `Could not reach PostgreSQL (${label}). Check that the server is running and reachable, then retry.`;
+    case 4:
+      return `PostgreSQL (${label}) stopped responding mid-write (statement timeout). Nothing was corrupted: this ` +
+        'update did not land, and the next run picks up where this one left off. Re-run the command.';
+    case 5:
+      return `Schema "${cfg.database ?? 'default'}" is missing on PostgreSQL (${label}). ` +
+        'Re-run `spannercg setup --backend postgres` and `spannercg index`.';
+    default:
+      return `PostgreSQL error (${label}): ${msg}`;
+  }
 }

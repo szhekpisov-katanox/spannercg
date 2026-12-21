@@ -73,7 +73,7 @@ export function renderInstanceStatus(
   } = {}
 ): string {
   const { instance, repos } = data;
-  const isOmni = isOmniConfig(instance);
+  const isOmni = isOmniConfig(instance) || instance.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
   const instLabel = isOmni ? formatSpannerBackendLabel(instance) : instance.instance;
   const lines: string[] = [];
   lines.push('');
@@ -178,7 +178,7 @@ export function renderRepoDetail(repo: RepoSummary, data: PortalData): string {
   // Where this repo's knowledge physically lives — the full Spanner address
   // (maintainer requirement: project + instance + database together, so the
   // repo card is self-sufficient for gcloud/console lookups).
-  const isOmni = isOmniConfig(data.instance);
+  const isOmni = isOmniConfig(data.instance) || data.instance.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
   const instLabel = isOmni ? formatSpannerBackendLabel(data.instance) : data.instance.instance;
   lines.push('Location:');
   if (!isOmni && data.instance.project && data.instance.project !== '—') {

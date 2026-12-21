@@ -25,6 +25,7 @@
  * owns them. `beforeRequest` is the fenced-read seam phase 3 fills in.
  */
 import * as fs from 'fs';
+import * as pgRegistry from './pg-registry-store'; // pg-fork: postgres backend
 import * as path from 'path';
 import {
   createSpannerClient,
@@ -213,6 +214,7 @@ export class RegistryStore {
   }
 
   static open(cfg: RegistryConfig): RegistryStore {
+    if (cfg.backend === 'postgres') return pgRegistry.openPgRegistryStore(cfg); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(cfg);
     const client = createSpannerClient(profile, { mod });
@@ -222,6 +224,7 @@ export class RegistryStore {
 
   /** Create the registry database (schema included) and open a store on it. */
   static async create(cfg: RegistryConfig): Promise<RegistryStore> {
+    if (cfg.backend === 'postgres') return pgRegistry.createPgRegistryStore(cfg); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(cfg);
     const client = createSpannerClient(profile, { mod });
@@ -240,6 +243,7 @@ export class RegistryStore {
   /** Open, creating the database when it doesn't exist (NOT_FOUND probe —
    *  same pattern as openOrCreateSpannerStore). */
   static async openOrCreate(cfg: RegistryConfig): Promise<RegistryStore> {
+    if (cfg.backend === 'postgres') return pgRegistry.openOrCreatePgRegistryStore(cfg); // pg-fork: postgres backend
     const store = RegistryStore.open(cfg);
     try {
       await store.q('SELECT 1 AS one FROM repos LIMIT 1');

@@ -933,7 +933,7 @@ export function renderPortal(data: PortalData, opts: { live?: boolean; search?: 
   })();
 </script>` : '';
 
-  const isOmni = isOmniConfig(inst);
+  const isOmni = isOmniConfig(inst) || inst.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
   const instDisplay = isOmni ? formatSpannerBackendLabel(inst) : inst.instance;
   const instHeaderHtml = isOmni
     ? `<span class="mono">${esc(instDisplay)}</span> <span class="muted mono">/ ${esc(inst.registryDatabase)}</span>${edition}${pu}`
