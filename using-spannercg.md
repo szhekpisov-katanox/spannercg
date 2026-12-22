@@ -208,6 +208,18 @@ Every repo on the instance is queryable from anywhere, including repos you never
 
    Every read command accepts `--repo`: `query`, `node`, `callers`, `callees`, `impact`, `files`, and `affected` all answer from any repo on the instance the same way.
 
+### Follow a gRPC call into another repo
+
+When a method calls or implements a gRPC method, your agent's answers also list the other end, in every repo on the instance:
+
+```
+**Across repos (gRPC, matched by service and method name)**
+- `BookingHandler.createOrder` implements `OrderService/CreateOrder`
+  - called by acme/api — `orderService.CreateOrder` — internal/services/order.go:84
+```
+
+This works for Go and Kotlin repos indexed with SCIP. The list covers direct callers only; to go further, ask about the caller in its own repo. If a repo was indexed before this feature, run `spannercg sync --scip <artifact>` there once, with a full local index. Without a local index, run `spannercg drop-repo` and then `spannercg index --scip <artifact>`. No list doesn't prove that there are no callers: the calling repo might not be indexed.
+
 **Note:** Repo names match leniently. Any unambiguous fragment works, and an unknown name returns the list of repos that exist.
 
 ## Search code in the dashboard

@@ -304,7 +304,14 @@ export async function hydrateScratchFromRemote(opts: {
   const parseTargets = [...changed, ...added].filter((p) => fs.existsSync(path.join(projectRoot, p)));
   for (const rel of parseTargets) {
     try {
-      const res = extractFromSource(rel, fs.readFileSync(path.join(projectRoot, rel), 'utf8'));
+      const source = fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+      const res = extractFromSource(rel, source);
+      // The Go extractor does not report an embedded `pb.Unimplemented<S>Server`.
+      // Without its node the SCIP edge to it is dropped, and with that edge the
+      // file's gRPC implementations (registry/grpc-links.ts).
+      if (rel.endsWith('.go')) {
+        for (const m of source.matchAll(/\bUnimplemented\w+Server\b/g)) referenced.add(m[0]);
+      }
       for (const r of res.unresolvedReferences) {
         referenced.add(r.referenceName);
         const tail = r.referenceName.split(/::|\./).pop();

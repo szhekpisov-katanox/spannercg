@@ -2360,6 +2360,7 @@ program
       const result = await handler.execute('spannercg_explore', args);
 
       console.log(result.content[0]?.text ?? '');
+      handler.closeAll(); // its registry connection would keep the process alive
       localCg?.destroy();
       if (result.isError) process.exit(1);
     } catch (err) {
