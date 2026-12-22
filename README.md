@@ -231,7 +231,7 @@ Your platform team has onboarded the repos. Your whole setup is one command.
    ✓ Added 1 exclude pattern to spannercg.json
    ```
 
-3. Build the graph and publish it. Use [SCIP](https://github.com/sourcegraph/scip) indexes from your CI build; they make symbol references compiler-exact. Pass one `--scip` per compiler toolchain:
+3. Build the graph and publish it. Use [SCIP](https://github.com/scip-code/scip) indexes from your CI build; they make symbol references compiler-exact. Pass one `--scip` per compiler toolchain:
 
    ```bash
    spannercg index --scip ci-artifacts/scip-java.scip --scip ci-artifacts/scip-python.scip
