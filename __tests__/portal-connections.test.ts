@@ -7,12 +7,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vm from 'vm';
 import { buildPortalData, type PortalSources } from '../src/portal/collect';
-import { createConnectionsReader, groupConnections, type ConnectionReads } from '../src/portal/connections';
+import { createConnectionsReader, groupConnections, openConnectionsReader, type ConnectionReads } from '../src/portal/connections';
 import { startDashboard, type DashboardHandle } from '../src/portal/dashboard';
 import { renderPortal } from '../src/portal/render';
 import type { PortalData, RepoConnection } from '../src/portal/types';
 import { grpcSymbol } from '../src/registry/grpc-links';
-import type { GrpcLinkRow, RegistryJobRow, RegistryRepoRow } from '../src/registry/registry-store';
+import { RegistryStore, type GrpcLinkRow, type RegistryJobRow, type RegistryRepoRow } from '../src/registry/registry-store';
 
 const NOW = Date.parse('2026-12-22T12:00:00.000Z');
 
@@ -166,6 +166,55 @@ describe('the connections reader', () => {
     for (const handlerLines of [async () => { throw new Error('gone'); }, async () => new Map<string, number>()]) {
       const got = await snapshot(createConnectionsReader(fakes({ handlerLines })));
       expect(got![0]!.methods[0]!.handlers).toEqual([{ file: 'grpc/order_server.go', line: null }]);
+    }
+  });
+
+  it('reads the lines again 30 seconds after a graph could not be read', async () => {
+    let linksUp = true, graphUp = false;
+    const reads = fakes({
+      links: async () => { if (!linksUp) throw new Error('down'); return [link()]; },
+      handlerLines: async () => { if (!graphUp) throw new Error('refused'); return new Map([['n1', 41]]); },
+    });
+    const read = createConnectionsReader(reads);
+    const line = async () => (await snapshot(read))![0]!.methods[0]!.handlers[0]!.line;
+    expect(await line()).toBeNull();
+    graphUp = true;
+    vi.advanceTimersByTime(29_999);
+    expect(await line()).toBeNull();
+    expect(reads.links).toHaveBeenCalledTimes(1);
+    linksUp = false;
+    vi.advanceTimersByTime(1);
+    expect(await line()).toBeNull(); // a failed retry keeps the rows
+    expect(reads.links).toHaveBeenCalledTimes(2);
+    linksUp = true;
+    vi.advanceTimersByTime(30_000);
+    expect(await line()).toBe(41);
+    vi.advanceTimersByTime(3_600_000);
+    expect(await line()).toBe(41);
+    expect(reads.links).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows a slow read once it finishes, and starts no other meanwhile', async () => {
+    const reads = fakes({ links: () => new Promise((resolve) => { setTimeout(() => resolve([link()]), 60_000); }) });
+    const read = createConnectionsReader(reads);
+    const first = snapshot(read);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toBeNull();
+    await vi.advanceTimersByTimeAsync(54_999);
+    expect(await snapshot(read)).toBeNull(); // at once: the clock does not move here
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await snapshot(read)).toHaveLength(1);
+    expect(reads.links).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing never rejects, so it cannot fail a command that has done its work', async () => {
+    const close = vi.fn(async () => { throw new Error('1 session leak(s) detected.'); });
+    const open = vi.spyOn(RegistryStore, 'open').mockReturnValue({ close } as unknown as RegistryStore);
+    try {
+      await expect(openConnectionsReader({ instance: 'cg' }).close()).resolves.toBeUndefined();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
     }
   });
 

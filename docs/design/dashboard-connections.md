@@ -75,7 +75,8 @@ An index on `symbol_norm` would avoid the scan, but it needs a schema change on 
 Every snapshot waits for the links, and so do search, the file viewer and the graph tab, which use the snapshot to check the repo. Without a limit, a slow read would block them all for up to 120 seconds on Postgres or 60 on Spanner.
 
 - **Time limit:** 5 seconds for the links and the handler lines together. The agent tools allow 1 second, but they read by index, while this scans a table. This is a starting point, not a measurement.
-- **After a failure:** do not try again for 30 seconds, the same as `LINK_FAILURE_TTL_MS` in `repo-router.ts`. Otherwise a query that always times out would run back to back.
+- **After the limit:** the read goes on, and the next poll shows its result once it finishes. No other read starts meanwhile, so a scan slower than the limit still fills the panel, and scans never overlap.
+- **After a failure:** do not try again for 30 seconds, the same as `LINK_FAILURE_TTL_MS` in `repo-router.ts`. Otherwise a query that always fails would run back to back. If only a graph could not be read, show the rows without its lines and read again after the same wait.
 - **Its own registry connection,** kept open while the dashboard runs. `collectPortalData` closes its connection after every snapshot, and on Postgres closing waits for a running query (2.8 seconds for a 3-second query). With a shared connection, the time limit would have no effect.
 
 ### Data flow

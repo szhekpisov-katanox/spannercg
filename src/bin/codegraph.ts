@@ -1919,7 +1919,7 @@ program
     // distinct from the text views below.
     if (options.html !== undefined || options.dashboard) {
       await runStatusPortal(projectPath, options);
-      return;
+      process.exit(); // a links query past its time limit would keep us alive
     }
 
     // ── Default: the shared instance — all repos, one view (maintainer call:
