@@ -187,7 +187,7 @@ describe('the connections panel', () => {
     ], (r) => (r.handlerNodeId === 'n1' ? 41 : null)));
     expect(html.indexOf('<div class="health">')).toBeLessThan(html.indexOf(HEADING));
     expect(html.indexOf(HEADING)).toBeLessThan(html.indexOf('<div class="cards">'));
-    expect(html).toContain(`<details class="conns" open>\n    <summary>${HEADING}</summary>`); // the panel folds
+    expect(html).toContain(`<details class="conns">\n    <summary>${HEADING}</summary>`); // the panel folds
     expect(html).toContain('<details class="conn">');
     expect(html).toContain('acme/edge → acme/api');
     expect(html).toContain('2 methods in 1 service<');

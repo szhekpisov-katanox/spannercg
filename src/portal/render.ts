@@ -239,7 +239,7 @@ function connectionsPanel(data: PortalData): string {
   } else {
     body = connections.map(connectionRow).join('\n');
   }
-  return `<details class="conns" open>
+  return `<details class="conns">
     <summary><h2>Connections between repos</h2></summary>
     <p class="muted">gRPC calls, matched by service and method name. Test files are left out.</p>
     ${body}
