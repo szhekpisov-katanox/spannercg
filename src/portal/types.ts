@@ -183,9 +183,28 @@ export interface JobSummary {
   timeline?: Array<{ toState: string; atMs: number; detail: string | null }>;
 }
 
+/** One end of a gRPC call. `line` is null when it is not known. */
+export interface RpcPlace {
+  file: string;
+  line: number | null;
+}
+
+/** The gRPC methods that one repo (`caller`) calls and another implements. */
+export interface RepoConnection {
+  caller: string;
+  implementer: string;
+  /** Full counts, also when `methods` is cut short. */
+  methodCount: number;
+  serviceCount: number;
+  methods: Array<{ service: string; method: string; callers: RpcPlace[]; handlers: RpcPlace[] }>;
+}
+
 export interface PortalData {
   instance: InstanceSummary;
   repos: RepoSummary[];
+  /** Which repo calls which over gRPC. Absent: not requested. Null: the read
+   *  failed or took too long. */
+  connections?: RepoConnection[] | null;
   /** Epoch ms this snapshot was collected. */
   generatedAtMs: number;
 }

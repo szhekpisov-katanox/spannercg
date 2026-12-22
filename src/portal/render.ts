@@ -18,9 +18,10 @@
  * ones a user actually asks. Brand is SpannerCG throughout.
  */
 
+import { createHash } from 'crypto';
 import { formatSpannerBackendLabel, isOmniConfig } from '../db/connection-profile';
 import { bytesLabel, countLabel } from './metrics';
-import type { PortalData, RepoStatus, RepoSummary } from './types';
+import type { PortalData, RepoConnection, RepoStatus, RepoSummary, RpcPlace } from './types';
 
 function esc(s: string | null | undefined): string {
   if (s == null) return '';
@@ -208,6 +209,54 @@ function repoCard(repo: RepoSummary): string {
 </article>`;
 }
 
+const plural = (n: number, noun: string): string => `${countLabel(n)} ${noun}${n === 1 ? '' : 's'}`;
+
+function connectionRow(c: RepoConnection): string {
+  const files = (places: RpcPlace[]): string =>
+    `<div class="mono">${places.map((p) => `<div>${esc(p.file)}${p.line === null ? '' : `:${p.line}`}</div>`).join('')}</div>`;
+  let service = '';
+  const rows = c.methods.map((m) => {
+    const head = m.service === service ? '' : `<div class="conn-svc">${esc(m.service)}</div>`;
+    service = m.service;
+    return `${head}<div class="conn-rpc"><div>${esc(m.method)}</div>${files(m.callers)}<div class="muted">→</div>${files(m.handlers)}</div>`;
+  }).join('');
+  const more = c.methodCount - c.methods.length;
+  return `<details class="conn">
+    <summary><span class="conn-pair">${esc(c.caller)} → ${esc(c.implementer)}</span><span class="muted">${plural(c.methodCount, 'method')} in ${plural(c.serviceCount, 'service')}</span></summary>
+    ${rows}${more > 0 ? `<div class="muted">and ${countLabel(more)} more</div>` : ''}
+  </details>`;
+}
+
+function connectionsPanel(data: PortalData): string {
+  const { connections } = data;
+  if (connections === undefined || data.repos.length < 2) return '';
+  let body: string;
+  if (connections === null) {
+    body = '<div class="muted">Connections could not be read.</div>';
+  } else if (connections.length === 0) {
+    // Never say that the repos are unconnected: we cannot know that.
+    body = '<div class="muted">No gRPC links between these repos yet. Both repos must be Go or Kotlin, indexed with SCIP, and synced since this feature was added.</div>';
+  } else {
+    body = connections.map(connectionRow).join('\n');
+  }
+  return `<section class="conns">
+    <h2>Connections between repos</h2>
+    <p class="muted">gRPC calls, matched by service and method name. Test files are left out.</p>
+    ${body}
+  </section>`;
+}
+
+/** Changes only when the MEANINGFUL state does (a repo's status, size or
+ *  latest job, or the connections), never on the snapshot timestamp or a
+ *  ticking heartbeat. The open page reloads when it changes. */
+export function portalSignature(data: PortalData): string {
+  const repos = data.repos.map((r) => [
+    r.identity.repoId, r.status, r.scale.nodes, r.scale.edges, r.scale.files,
+    r.freshness.headShaShort, r.jobs[0]?.jobId, r.jobs[0]?.state,
+  ]);
+  return createHash('sha256').update(JSON.stringify([repos, data.connections])).digest('hex').slice(0, 16);
+}
+
 const STYLE = `
 :root{
   --bg:#f6f7f9; --surface:#ffffff; --surface-2:#f0f2f5; --border:#e2e6ec;
@@ -315,6 +364,19 @@ header.top{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bott
 .chip-stale{color:var(--warn);background:color-mix(in srgb,var(--warn) 15%,transparent);border-color:color-mix(in srgb,var(--warn) 32%,transparent)}
 .chip-failed,.chip-wedged{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent);border-color:color-mix(in srgb,var(--bad) 32%,transparent)}
 .chip-never{color:var(--none);background:color-mix(in srgb,var(--none) 14%,transparent);border-color:color-mix(in srgb,var(--none) 30%,transparent)}
+.conns{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);padding:14px 18px;margin:0 0 22px}
+.conns h2{margin:0;font-size:15px;font-weight:650}
+.conns p{margin:0 0 8px;font-size:12.5px}
+.conn{border-top:1px solid var(--border);padding:7px 0;font-size:13px}
+.conn summary{cursor:pointer;display:flex;gap:4px 14px;flex-wrap:wrap;list-style:none}
+.conn summary::-webkit-details-marker{display:none}
+.conn-pair{font-weight:600;overflow-wrap:anywhere}
+.conn-pair::before{content:"▸ ";color:var(--muted)}
+.conn[open] .conn-pair::before{content:"▾ "}
+.conn summary .muted{margin-left:auto}
+.conn-svc{font-weight:600;margin:9px 0 2px 16px}
+.conn-rpc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) 14px minmax(0,2fr);gap:10px;padding:2px 0 2px 32px;overflow-wrap:anywhere}
+.conn>.muted:last-child{margin:6px 0 0 32px}
 .cards{display:grid;gap:14px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;
   padding:16px 18px;box-shadow:var(--shadow);position:relative;overflow:hidden}
@@ -384,7 +446,7 @@ header.top{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bott
 .step.tip{text-decoration:underline dotted;text-underline-offset:2px}
 .empty{text-align:center;color:var(--muted);padding:50px 0}
 footer{margin-top:34px;color:var(--muted);font-size:12px;text-align:center}
-@media (max-width:640px){.detail-grid,.shape-cols{grid-template-columns:1fr}.inst-metrics{margin-left:0}}
+@media (max-width:640px){.conn-rpc{grid-template-columns:1fr;gap:0}.detail-grid,.shape-cols{grid-template-columns:1fr}.inst-metrics{margin-left:0}}
 `;
 
 /** Render the full portal page from a snapshot. Self-contained HTML. */
@@ -453,24 +515,15 @@ export function renderPortal(data: PortalData, opts: { live?: boolean; search?: 
 
   const liveJs = opts.live ? `<script>
   (function(){
-    // Reload only when the MEANINGFUL state changes (a repo's status, size, or
-    // its latest job) — never on the snapshot timestamp or a ticking heartbeat,
-    // so an open Details panel and the scroll position survive a quiet poll.
-    function sig(d){
-      return (d.repos||[]).map(function(r){
-        var j=(r.jobs&&r.jobs[0])||{};
-        return [r.identity.repoId,r.status,r.scale.nodes,r.scale.edges,r.scale.files,
-          r.freshness.headShaShort,j.jobId,j.state].join(':');
-      }).join('|')+'#'+d.instance.repoCount;
-    }
-    var cur=null;
+    // Reload only when the signature (portalSignature) differs from that of the
+    // snapshot this page shows, so an open Details panel and the scroll
+    // position survive a quiet poll.
+    var cur='${portalSignature(data)}';
     async function tick(){
       try{
         var r=await fetch('/api/state.json',{cache:'no-store'});
         if(!r.ok) return;
-        var s=sig(await r.json());
-        if(cur===null){cur=s;return;}
-        if(s!==cur){
+        if((await r.json()).signature!==cur){
           // Never yank the page out from under an open exploration result.
           var xp=document.getElementById('xp');
           if(xp && !xp.hidden) return;
@@ -970,6 +1023,8 @@ export function renderPortal(data: PortalData, opts: { live?: boolean; search?: 
   ${exploreBar}
 
   <div class="health">${health}</div>
+
+  ${connectionsPanel(data)}
 
   ${cards}
 

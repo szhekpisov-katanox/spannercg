@@ -17,6 +17,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Cross-repo gRPC links: `spannercg_explore`, `spannercg_callers`, `spannercg_callees` and `spannercg_impact` now also list the other end of a gRPC call when it is in another repo on the shared instance, or in another service of the same repo. A handler shows its remote callers, and a caller shows the handler. Links are matched by service and method name, for Go and Kotlin repos indexed with SCIP. To add the links to a repo that is already indexed, run `spannercg sync --scip <artifact>` once with a full local index. Both repos need it. Upgrade CI and local installs together: an older client that publishes afterwards removes the repo's links.
 
+- The dashboard (`spannercg status --dashboard` and `--html`) now shows which repo calls which over gRPC. Each pair of repos expands to its methods, with the file and line of the call and of the handler. An open page also picks up the new links after every push. `GET /api/state.json` gains `connections` and `signature`.
+
 ### Fixes
 
 - Renamed `--ephemeral` to `--no-local-state` on `spannercg index` and `spannercg sync` to clarify that the Spanner graph is persisted while only the temporary local scratch workspace is discarded (and no `.spannercg/` directory is created in the repo). `--ephemeral` remains supported as a hidden deprecated alias. `spannercg index --no-local-state` now also fails fast when no Spanner backend is configured instead of indexing into scratch and discarding the result, and the unused `SpannerBackendConfig.writerMode` field has been removed.
