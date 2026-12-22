@@ -61,7 +61,7 @@ The only query parameters allowed are `sslmode` and `sslrootcert`. The database 
 
 `require` here is **stricter than libpq**. libpq's `require` encrypts without checking the certificate, which a man in the middle can defeat. This backend always verifies. The `pg` driver made the same choice in its recent versions.
 
-With a private CA, point `sslrootcert=/path/to/ca.pem` at it. Without one, the system trust store is used.
+With a private CA, point `sslrootcert=/path/to/ca.pem` at it. Setup saves a relative path as an absolute one. Without one, the system trust store is used.
 
 ## Environment variables
 
@@ -75,8 +75,10 @@ Environment variables reuse the existing `SPANNERCG_SPANNER_*` names:
 | `SPANNERCG_SPANNER_DATABASE` | with the two above: pin one graph schema (CI/test mode) |
 | `SPANNERCG_PG_POOL_MAX` | connections per open database (default 8, max 64) |
 | `SPANNERCG_PG_CONNECT_TIMEOUT_MS` | connect timeout (default 10000) |
-| `SPANNERCG_PG_STATEMENT_TIMEOUT_MS` | per-statement timeout (default 120000) |
+| `SPANNERCG_PG_STATEMENT_TIMEOUT_MS` | per-statement timeout (default 120000). The client gives up 5 seconds later if the server's reply never arrives |
 | `SPANNERCG_PG_TXN_ATTEMPTS` | serialization-retry budget for job-ledger transactions (default 12) |
+
+The server also drops a transaction that its client leaves idle for 60 seconds, or for half of `SPANNERCG_JOB_TTL_MS` if that is shorter. A laptop that sleeps mid-write therefore can't block the next index of the same repo.
 
 **Stale exports fail loudly.** Suppose `config.json` says `postgres`, but your shell still exports `SPANNERCG_SPANNER_ENDPOINT`, `_INSTANCE` or `_PROJECT` without `SPANNERCG_SPANNER_BACKEND`. Upstream would quietly treat that as a Cloud Spanner environment profile. Here the command stops and names the variable instead. Unset it, or set `SPANNERCG_SPANNER_BACKEND=postgres`.
 

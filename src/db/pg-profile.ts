@@ -65,7 +65,8 @@ export function parsePgUrl(raw: string, source = 'Postgres URL'): ParsedPgUrl {
   const s = typeof raw === 'string' ? raw.trim() : '';
   if (!/^postgres(?:ql)?:\/\//i.test(s)) {
     throw new SpannerConfigError(
-      `Invalid ${source} "${s}": expected a postgres:// or postgresql:// URL (e.g. postgres://user@localhost:5432/spannercg). ` +
+      // Never echo the value: with a mistyped scheme it may hold a password.
+      `Invalid ${source}: expected a postgres:// or postgresql:// URL (e.g. postgres://user@localhost:5432/spannercg). ` +
         'If this looks like a Spanner Omni host:port, a stale SPANNERCG_SPANNER_ENDPOINT exported in your shell is ' +
         'probably overriding the machine config — unset it.'
     );

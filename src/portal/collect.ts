@@ -30,6 +30,7 @@ import {
   type RegistryJobEventRow,
 } from '../registry/registry-store';
 import { SpannerStore } from '../db/spanner-store';
+import { pgLimitSampling } from '../db/pg-client'; // pg-fork: postgres backend
 import {
   DEFAULT_OMNI_ENDPOINT,
   fromConnectionProfile,
@@ -321,7 +322,7 @@ export async function collectPortalData(
     listRepos: () => registry.listRepos(),
     listRecentJobs: (repoId) => registry.listRecentJobs(repoId),
     getJobEvents: (repoId, jobId) => registry.getJobEvents(repoId, jobId),
-    sampleGraph: (repo) => sampleGraphDb(repo, cfg.registry),
+    sampleGraph: pgLimitSampling(cfg.registry.backend, (repo: RegistryRepoRow) => sampleGraphDb(repo, cfg.registry)), // pg-fork: bounded connections on postgres
   };
   try {
     return await buildPortalData(sources);

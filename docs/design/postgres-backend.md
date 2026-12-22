@@ -25,7 +25,7 @@ Full parity with the Spanner backends: graph store, catalog, setup, index, sync,
 | database | schema with the same quoted id; `search_path` set per pool | `pg-client.ts` (`createPgPool`) |
 | `CREATE DATABASE` + DDL | one transaction: `CREATE SCHEMA` + tables + version row | `PgStore.create`, `PgRegistryStore.create` |
 | `DropDatabase` | `DROP SCHEMA … CASCADE` | `dropDatabase()` |
-| gRPC codes | SQLSTATE → code: 3F000/42P01→5, 42P06/42P07/23505→6, 40001/40P01→10, 57014→4, 28xxx→16, 42501→7, connection→14 | `pgErrorToGrpcCode` |
+| gRPC codes | SQLSTATE → code: 3F000/42P01→5, 42P06/42P07/23505→6, 40001/40P01→10, 57014 and the client-side read timeout→4, 28xxx→16, 42501→7, connection→14 | `pgErrorToGrpcCode` |
 | `STRING` keys, byte ordering | `text COLLATE "C"` | `pg-schema.ts`, `pg-registry-schema.ts` |
 | `TIMESTAMP` | `timestamptz`; parsed back to Spanner's ISO-`Z` string | `pgTimestampToIso` |
 | `INT64` | `bigint`; parsed to `Number` like the Spanner client's `json` mode | type parsers |
@@ -61,7 +61,7 @@ Full parity with the Spanner backends: graph store, catalog, setup, index, sync,
 
 ## Hook inventory
 
-There are 42 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
+There are 45 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
 
 | File | Lines | What |
 |---|---|---|
@@ -71,7 +71,8 @@ There are 42 marked lines in `src`, plus 1 in `__tests__/architecture-guards.tes
 | `src/registry/registry-store.ts` | 4 | import; `RegistryStore.open` / `create` / `openOrCreate` → `PgRegistryStore` |
 | `src/db/spanner-preflight.ts` | 3 | import; `authErrorHint` and `classifySpannerError` give Postgres advice (never gcloud/Omni) |
 | `src/bin/codegraph.ts` | 6 | `--backend` option text; new `--url` option; `setup --backend postgres` dispatch; wizard menu entry and its dispatch; `index` bind prompt omits the meaningless `project default` |
-| `src/portal/collect.ts` | 6 | postgres renders like omni (endpoint label, no project) but keeps `backend: 'postgres'` and never gets edition `OMNI` (two functions × three lines) |
+| `src/portal/collect.ts` | 8 | postgres renders like omni (endpoint label, no project) but keeps `backend: 'postgres'` and never gets edition `OMNI` (two functions × three lines); import and use of `pgLimitSampling`, which bounds connections while sampling repos |
+| `src/setup/omni.ts` | 1 | switching to omni ignores the saved `postgres://` endpoint |
 | `src/portal/text-status.ts` | 3 | label as omni; the repo card's location line reads `PostgreSQL:`, not `Spanner instance:` |
 | `src/portal/render.ts` | 2 | label as omni; the footer says "served from PostgreSQL" (an HTML comment carries the marker) |
 | `src/mcp/repo-router.ts` | 3 | label as omni; no stale repo-list cache on outage, as on omni |
@@ -118,7 +119,7 @@ If upstream changes that test, the expectation goes back to the plan's rule: the
 5. Run the full journey against `postgres:16` (see docs/postgres.md), then `npm test`.
 6. Check that the counts still match:
    ```sh
-   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (42)
+   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (45)
    git diff --stat upstream/main -- $(git diff --name-only upstream/main -- src | grep -v '/pg-')
    ```
    The diff should be about 150 changed lines or fewer.

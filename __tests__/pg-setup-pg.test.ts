@@ -4,7 +4,9 @@
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { runPgSetup, type PgSetupDeps } from '../src/setup/pg-setup';
-import type { OmniPrompter } from '../src/setup/omni';
+import * as path from 'path';
+import { parsePgUrl } from '../src/db/pg-profile';
+import { runOmniSetup, type OmniPrompter } from '../src/setup/omni';
 import { PgRegistryStore } from '../src/registry/pg-registry-store';
 import { describePg, PG_URL, pgTestSchema } from './helpers/pg-test-env';
 
@@ -58,6 +60,33 @@ describe('runPgSetup (no database)', () => {
     expect(r.status).toBe('invalid-url');
     expect(writes).toEqual([]);
     expect(JSON.stringify({ r, log })).not.toContain('hunter2');
+  });
+
+  it('saves a relative sslrootcert as an absolute path; leaves ~/ and absolute paths alone', async () => {
+    const certOf = async (cert: string) => {
+      const { deps, writes } = harness({ url: `postgres://me@db.example.com/g?sslrootcert=${cert}` });
+      expect((await runPgSetup(deps)).status).toBe('complete');
+      return parsePgUrl((writes[0]!.profile as { endpoint: string }).endpoint).sslrootcert;
+    };
+    expect(await certOf('certs/my%20ca.pem')).toBe(path.resolve('certs/my ca.pem'));
+    expect(await certOf('~/ca.pem')).toBe('~/ca.pem');
+    const abs = path.resolve('/etc/ssl/ca.pem');
+    expect(await certOf(encodeURIComponent(abs))).toBe(abs);
+  });
+
+  it('switching to Omni ignores the saved Postgres URL', async () => {
+    const { deps } = harness();
+    const probed: string[] = [];
+    const r = await runOmniSetup({
+      prompt: deps.prompt,
+      readConfig: () => ({ backend: 'postgres', endpoint: 'postgres://u@localhost:5432/db' }),
+      writeProfile: () => '/cfg/config.json',
+      checkHealth: async (endpoint) => { probed.push(endpoint); return { ok: true, status: 'SERVING', endpoint }; },
+      bootstrapRegistry: async () => ({ repoCount: 0 }),
+      nonInteractive: true,
+    });
+    expect(r.status).toBe('complete');
+    expect(probed).toEqual(['localhost:15000']);
   });
 
   it('refuses a non-loopback host without TLS', async () => {

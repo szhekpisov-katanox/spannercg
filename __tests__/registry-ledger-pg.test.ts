@@ -157,6 +157,17 @@ describePg('upstream JobLedger on PgRegistryStore', () => {
     expect(await l.heartbeat(succ.handle)).toBe(true);
   });
 
+  it('persists a multi-chunk plan completely, and replays it idempotently', async () => {
+    const repoId = await newRepo();
+    const l = ledger();
+    const old = await claimOk(l, repoId);
+    const plan = Array.from({ length: 4500 }, (_, i) => `src/f${i}.ts`);
+    expect(await l.persistPlannedFiles(old, plan)).toBe(true);
+    expect(await l.persistPlannedFiles(old, plan)).toBe(true);
+    await ageHeartbeat(repoId, old.jobId);
+    expect(await l.claim(claimOpts(repoId))).toMatchObject({ claimed: true, plannedHeal: plan });
+  });
+
   it('concurrent claims: exactly one wins', async () => {
     const repoId = await newRepo();
     const results = await Promise.all(Array.from({ length: 6 }, () => ledger().claim(claimOpts(repoId))));

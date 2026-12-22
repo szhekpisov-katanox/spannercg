@@ -12,6 +12,7 @@
  * `PGPASSWORD` or `~/.pgpass` (`PGPASSFILE`) supplies it at connect time.
  */
 
+import * as path from 'path';
 import { parsePgUrl } from '../db/pg-profile';
 import type { SpannerConnectionProfile } from '../db/connection-profile';
 import { REGISTRY_DEFAULT_DATABASE, type RegistryConfig } from '../registry/registry-store';
@@ -41,6 +42,16 @@ export interface PgSetupDeps {
   registryDatabase?: string;
   reconfigure?: boolean;
   nonInteractive?: boolean;
+}
+
+/** Validate and normalize the URL. A relative `sslrootcert` becomes absolute:
+ *  the saved config is machine-wide, and later commands run elsewhere. */
+function resolveEndpoint(rawUrl: string): string {
+  const { normalized, sslrootcert } = parsePgUrl(rawUrl, '--url');
+  if (!sslrootcert || sslrootcert.startsWith('~/')) return normalized;
+  const url = new URL(normalized);
+  url.searchParams.set('sslrootcert', path.resolve(sslrootcert));
+  return parsePgUrl(url.toString(), '--url').normalized;
 }
 
 async function defaultBootstrap(coords: RegistryConfig): Promise<{ repoCount: number }> {
@@ -90,7 +101,7 @@ export async function runPgSetup(deps: PgSetupDeps): Promise<PgSetupResult> {
   // 1 · Validate before touching the network. The error never echoes a secret.
   let endpoint: string;
   try {
-    endpoint = parsePgUrl(rawUrl, '--url').normalized;
+    endpoint = resolveEndpoint(rawUrl);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     prompt.error(message);

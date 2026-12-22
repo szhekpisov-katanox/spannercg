@@ -89,6 +89,13 @@ describe('parsePgUrl', () => {
     expect(msg).toMatch(/contains a password/);
     expect(msg).not.toContain('s3cr3t');
   });
+  it.each(['postgress://u:s3cr3t@h/db', 'u:s3cr3t@h:5432/db', 'http://h/db?password=s3cr3t'])(
+    'a wrong or missing scheme does not echo the value: %s', (url) => {
+      let msg = '';
+      try { parsePgUrl(url); } catch (e) { msg = (e as Error).message; }
+      expect(msg).toMatch(/expected a postgres:\/\//);
+      expect(msg).not.toContain('s3cr3t');
+    });
   it('rejects non-postgres values and names the stale-env cause', () => {
     expect(() => parsePgUrl('localhost:15000')).toThrow(/SPANNERCG_SPANNER_ENDPOINT/);
   });

@@ -32,7 +32,7 @@
  *     changes one that isn't mapped here.
  */
 
-import { asPgBackendError, isPgRetryable, type PgPool, type PgPoolClient } from '../db/pg-client';
+import { asPgBackendError, isPgRetryable, pgErrorToGrpcCode, rollbackAfter, type PgPool, type PgPoolClient } from '../db/pg-client';
 import type { SpannerRwTransaction } from '../db/spanner-client';
 import { SpannerBackendError } from '../errors';
 import { PG_REGISTRY_KEYS } from './pg-registry-schema';
@@ -137,6 +137,38 @@ function columnsOf(row: Record<string, unknown>): string[] {
   return cols;
 }
 
+/** The wire protocol's limit on parameters per statement. */
+const MAX_PARAMS = 65_535;
+
+/**
+ * Group consecutive rows into multi-row INSERTs, keeping their order. A new
+ * group starts when the columns change, at the parameter limit, and on a
+ * repeated key, because one ON CONFLICT statement can't touch a row twice.
+ */
+export function insertBatches(
+  rows: Array<Record<string, unknown>>,
+  key: readonly string[]
+): Array<Array<Record<string, unknown>>> {
+  const batches: Array<Array<Record<string, unknown>>> = [];
+  let shape = '';
+  let keys = new Set<string>();
+  for (const row of rows) {
+    const cols = Object.keys(row);
+    const rowShape = cols.join(',');
+    const rowKey = JSON.stringify(key.map((k) => row[k]));
+    const current = batches[batches.length - 1];
+    if (!current || rowShape !== shape || keys.has(rowKey) || (current.length + 1) * cols.length > MAX_PARAMS) {
+      batches.push([row]);
+      shape = rowShape;
+      keys = new Set([rowKey]);
+    } else {
+      current.push(row);
+      keys.add(rowKey);
+    }
+  }
+  return batches;
+}
+
 class PgRwTransaction implements SpannerRwTransaction {
   private readonly writes: BufferedWrite[] = [];
   committed = false;
@@ -198,36 +230,30 @@ class PgRwTransaction implements SpannerRwTransaction {
         continue;
       }
       for (const row of w.rows) {
-        const cols = columnsOf(row);
         for (const k of key) {
           if (!(k in row)) {
             throw new SpannerBackendError(`Postgres registry shim: ${w.op} on ${w.table} is missing key column ${k}`, 3);
           }
         }
+      }
+      if (w.op !== 'update') {
+        for (const batch of insertBatches(w.rows, key)) await this.insertBatch(w.op, w.table, key, batch, bind);
+        continue;
+      }
+      for (const row of w.rows) {
+        const cols = columnsOf(row);
         const values = cols.map((c) => bind(row[c]));
-        if (w.op === 'update') {
-          const setCols = cols.filter((c) => !key.includes(c));
-          if (setCols.length === 0) continue;
-          const set = setCols.map((c) => `${c} = $${cols.indexOf(c) + 1}`).join(', ');
-          const where = key.map((c) => `${c} = $${cols.indexOf(c) + 1}`).join(' AND ');
-          const res = await this.client.query(`UPDATE ${w.table} SET ${set} WHERE ${where}`, values);
-          if (res.rowCount === 0) {
-            throw new SpannerBackendError(
-              `Row to update not found in ${w.table} (${key.map((c) => `${c}=${String(row[c])}`).join(', ')})`,
-              5
-            );
-          }
-          continue;
+        const setCols = cols.filter((c) => !key.includes(c));
+        if (setCols.length === 0) continue;
+        const set = setCols.map((c) => `${c} = $${cols.indexOf(c) + 1}`).join(', ');
+        const where = key.map((c) => `${c} = $${cols.indexOf(c) + 1}`).join(' AND ');
+        const res = await this.client.query(`UPDATE ${w.table} SET ${set} WHERE ${where}`, values);
+        if (res.rowCount === 0) {
+          throw new SpannerBackendError(
+            `Row to update not found in ${w.table} (${key.map((c) => `${c}=${String(row[c])}`).join(', ')})`,
+            5
+          );
         }
-        const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
-        let sql = `INSERT INTO ${w.table} (${cols.join(', ')}) VALUES (${placeholders})`;
-        if (w.op === 'upsert') {
-          const setCols = cols.filter((c) => !key.includes(c));
-          sql += setCols.length === 0
-            ? ` ON CONFLICT (${key.join(', ')}) DO NOTHING`
-            : ` ON CONFLICT (${key.join(', ')}) DO UPDATE SET ${setCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`;
-        }
-        await this.client.query(sql, values);
       }
     }
     await this.client.query('COMMIT');
@@ -237,6 +263,27 @@ class PgRwTransaction implements SpannerRwTransaction {
 
   end(): void {
     this.ended = true;
+  }
+
+  /** One multi-row INSERT for rows that share their columns. */
+  private async insertBatch(
+    op: 'insert' | 'upsert',
+    table: string,
+    key: readonly string[],
+    rows: Array<Record<string, unknown>>,
+    bind: (v: unknown) => unknown
+  ): Promise<void> {
+    const cols = columnsOf(rows[0]!);
+    const values = rows.flatMap((row) => cols.map((c) => bind(row[c])));
+    const tuples = rows.map((_, r) => `(${cols.map((_c, i) => `$${r * cols.length + i + 1}`).join(', ')})`).join(', ');
+    let sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES ${tuples}`;
+    if (op === 'upsert') {
+      const setCols = cols.filter((c) => !key.includes(c));
+      sql += setCols.length === 0
+        ? ` ON CONFLICT (${key.join(', ')}) DO NOTHING`
+        : ` ON CONFLICT (${key.join(', ')}) DO UPDATE SET ${setCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`;
+    }
+    await this.client.query(sql, values);
   }
 
   private buffer(w: BufferedWrite): void {
@@ -275,17 +322,12 @@ export async function runPgRwTransaction<T>(
       if (!txn.committed) await client.query('ROLLBACK');
       return out;
     } catch (err) {
-      if (!txn.committed) {
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          broken = true;
-        }
-      }
+      if (!txn.committed) broken = await rollbackAfter(client, err);
       if (!isPgRetryable(err)) {
-        // Driver errors carry a SQLSTATE: map them. The callback's own
-        // errors (e.g. "repo not registered") pass through untouched.
-        throw typeof (err as { code?: unknown })?.code === 'string' ? asPgBackendError(err) : err;
+        // Driver errors carry a SQLSTATE or a known message: map them. The
+        // callback's own errors (e.g. "repo not registered") pass through.
+        const fromDriver = typeof (err as { code?: unknown })?.code === 'string' || pgErrorToGrpcCode(err) !== undefined;
+        throw fromDriver ? asPgBackendError(err) : err;
       }
       lastErr = err;
     } finally {

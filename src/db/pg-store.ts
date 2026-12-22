@@ -46,6 +46,7 @@ import { clampIndexedString, SpannerStore, type SpannerStoreOptions } from './sp
 import {
   asPgBackendError,
   createPgPool,
+  isPgRetryable,
   quoteIdent,
   withPgTransaction,
   type PgPool,
@@ -193,6 +194,35 @@ function pgText(v: string | null | undefined): string | null {
 
 /** Rows per multi-row statement inside a write transaction. */
 const WRITE_BATCH = 5000;
+/** Text per statement, in characters. The driver joins a batch into one
+ *  array literal per column, and Node caps a string at ~512M characters. */
+const WRITE_BATCH_CHARS = 8 * 1024 * 1024;
+
+/** Tries per write transaction when Postgres aborts it as a deadlock victim
+ *  or for a serialization failure. */
+const WRITE_ATTEMPTS = 6;
+
+/** Split rows into statements bounded by row count and text size. A single
+ *  oversized row still gets a batch of its own. */
+export function* batchRows(
+  rows: unknown[][],
+  maxRows = WRITE_BATCH,
+  maxChars = WRITE_BATCH_CHARS
+): Generator<unknown[][]> {
+  let batch: unknown[][] = [];
+  let chars = 0;
+  for (const row of rows) {
+    const size = row.reduce<number>((n, v) => n + (typeof v === 'string' ? v.length : 0), 0);
+    if (batch.length > 0 && (batch.length >= maxRows || chars + size > maxChars)) {
+      yield batch;
+      batch = [];
+      chars = 0;
+    }
+    batch.push(row);
+    chars += size;
+  }
+  if (batch.length > 0) yield batch;
+}
 
 interface ColSpec {
   name: string;
@@ -212,8 +242,7 @@ async function upsertRows(
   rows: unknown[][],
   mode: 'update' | 'nothing' = 'update'
 ): Promise<void> {
-  for (let i = 0; i < rows.length; i += WRITE_BATCH) {
-    const batch = rows.slice(i, i + WRITE_BATCH);
+  for (const batch of batchRows(rows)) {
     const arrays = cols.map((_, c) => batch.map((r) => r[c]));
     const unnest = cols.map((c, idx) => `$${idx + 1}::${c.type}[]`).join(', ');
     const names = cols.map((c) => c.name).join(', ');
@@ -325,6 +354,10 @@ function lastByKey(rows: unknown[][], keyLen: number): unknown[][] {
   const m = new Map<string, unknown[]>();
   for (const r of rows) m.set(JSON.stringify(r.slice(0, keyLen)), r);
   return [...m.values()];
+}
+
+function compareText(a: unknown, b: unknown): number {
+  return (a as string) < (b as string) ? -1 : (a as string) > (b as string) ? 1 : 0;
 }
 
 const SYNTH_KINDS = "('calls', 'references', 'imports', 'instantiates')";
@@ -448,10 +481,17 @@ export class PgStore implements PublicShape<SpannerStore> {
     return { rows: count, firstRowMs: firstRowMs < 0 ? 0 : firstRowMs, procMs };
   }
 
-  private write<T>(fn: (c: PgPoolClient) => Promise<T>): Promise<T> {
-    return withPgTransaction(this.pool, fn).catch((err) => {
-      throw asPgBackendError(err);
-    });
+  /** One write transaction. `fn` reruns from scratch when Postgres aborts the
+   *  transaction as retryable, so it must not have side effects of its own. */
+  private async write<T>(fn: (c: PgPoolClient) => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await withPgTransaction(this.pool, fn);
+      } catch (err) {
+        if (!isPgRetryable(err) || attempt >= WRITE_ATTEMPTS) throw asPgBackendError(err);
+      }
+      await new Promise((r) => setTimeout(r, 25 * 2 ** attempt * (0.5 + Math.random())));
+    }
   }
 
   private dropCaches(): void {
@@ -1409,6 +1449,8 @@ export class PgStore implements PublicShape<SpannerStore> {
         refRows.push(this.refTuple(ref, dupOrdinal));
       }
     }
+    // Push workers share vocab rows. One global lock order prevents deadlocks.
+    vocabRows.sort((a, b) => compareText(a[0], b[0]) || compareText(a[1], b[1]));
     const edgeRows: unknown[][] = [];
     const seenEdge = new Set<string>();
     for (const bundle of bundles) {
