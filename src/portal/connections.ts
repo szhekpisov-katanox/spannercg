@@ -18,6 +18,7 @@ import {
   type RegistryRepoRow,
 } from '../registry/registry-store';
 import { isTestFile } from '../search/query-utils';
+import { repoLabel } from './metrics';
 import type { RepoConnection, RpcPlace } from './types';
 
 const MAX_METHODS = 100;
@@ -41,7 +42,7 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const places = (byFile: Map<string, number | null>): RpcPlace[] =>
   [...byFile].map(([file, line]) => ({ file, line })).sort((a, b) => compare(a.file, b.file));
 
-/** Group link rows by repo pair: most methods first, test files left out. */
+/** Group link rows by repo pair, sorted by name. Test files are left out. */
 export function groupConnections(
   rows: GrpcLinkRow[],
   handlerLine: (row: GrpcLinkRow) => number | null
@@ -70,7 +71,7 @@ export function groupConnections(
         .slice(0, MAX_METHODS)
         .map((m) => ({ ...m, callers: places(m.callers), handlers: places(m.handlers) })),
     }))
-    .sort((a, b) => b.methodCount - a.methodCount || compare(a.caller, b.caller) || compare(a.implementer, b.implementer));
+    .sort((a, b) => compare(repoLabel(a.caller), repoLabel(b.caller)) || compare(repoLabel(a.implementer), repoLabel(b.implementer)));
 }
 
 async function readConnections(reads: ConnectionReads, repos: RegistryRepoRow[]): Promise<RepoConnection[]> {

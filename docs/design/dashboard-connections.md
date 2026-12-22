@@ -28,7 +28,8 @@ gRPC calls, matched by service and method name. Test files are left out.
 ▸ acme/vault → acme/monorepo           2 methods in 1 service
 ```
 
-- **Order:** most methods first, then caller and implementer name. Inside a pair: service, then method.
+- **Names:** the `katanox/` owner is left out; other owners are shown. `/api/state.json` keeps the full names.
+- **Order:** by caller name, then implementer name, as shown. Inside a pair: service, then method.
 - **Several callers or handlers:** list each file on its own line.
 - **Limit:** 100 methods per pair, then "and N more". The count in the heading is always the full one.
 - **No links:** "No gRPC links between these repos yet. Both repos must be Go or Kotlin, indexed with SCIP, and synced since this feature was added." The panel must not claim that the repos are unconnected, because it cannot know that.

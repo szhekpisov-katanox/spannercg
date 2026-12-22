@@ -53,7 +53,7 @@ const sources = (over: Partial<PortalSources> = {}): PortalSources => ({
 describe('groupConnections', () => {
   const noLine = () => null;
 
-  it('groups by pair, most methods first, then by name; services and methods sorted inside', () => {
+  it('groups by pair, sorted by caller, then implementer; services and methods sorted inside', () => {
     const pairs = groupConnections([
       link({ callerRepoId: 'b', handlerRepoId: 'z' }),
       link({ callerRepoId: 'a', handlerRepoId: 'z' }),
@@ -63,9 +63,9 @@ describe('groupConnections', () => {
       link({ callerRepoId: 'c', service: 'Orders', method: 'Get' }),
     ], noLine);
     expect(pairs.map((p) => [p.caller, p.implementer, p.methodCount, p.serviceCount])).toEqual([
-      ['c', 'acme/api', 3, 2], ['a', 'y', 1, 1], ['a', 'z', 1, 1], ['b', 'z', 1, 1],
+      ['a', 'y', 1, 1], ['a', 'z', 1, 1], ['b', 'z', 1, 1], ['c', 'acme/api', 3, 2],
     ]);
-    expect(pairs[0]!.methods.map((m) => `${m.service}/${m.method}`)).toEqual(['Orders/Get', 'Orders/List', 'Stock/Reserve']);
+    expect(pairs[3]!.methods.map((m) => `${m.service}/${m.method}`)).toEqual(['Orders/Get', 'Orders/List', 'Stock/Reserve']);
   });
 
   it('lists every caller and handler of one method once', () => {
@@ -195,6 +195,17 @@ describe('the connections panel', () => {
     expect(html).toContain('client/order.go:77');
     expect(html).toContain('grpc/order_server.go:41');
     expect(html).toContain('<div>grpc/order_server.go</div>'); // no line known
+  });
+
+  it('drops the katanox owner from repo names, and sorts by what it shows', async () => {
+    const html = await page(groupConnections([
+      link({ callerRepoId: 'katanox/pci', handlerRepoId: 'katanox/api' }),
+      link({ callerRepoId: 'other/katanox', handlerRepoId: 'katanox/api' }),
+      link({ callerRepoId: 'katanox-labs/x', handlerRepoId: 'katanox/api' }),
+    ], () => null));
+    expect([...html.matchAll(/class="conn-pair">([^<]*)</g)].map((m) => m[1])).toEqual([
+      'katanox-labs/x → api', 'other/katanox → api', 'pci → api',
+    ]);
   });
 
   it('says how many methods are not listed', async () => {

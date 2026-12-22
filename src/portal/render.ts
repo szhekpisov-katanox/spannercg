@@ -20,7 +20,7 @@
 
 import { createHash } from 'crypto';
 import { formatSpannerBackendLabel, isOmniConfig } from '../db/connection-profile';
-import { bytesLabel, countLabel } from './metrics';
+import { bytesLabel, countLabel, repoLabel } from './metrics';
 import type { PortalData, RepoConnection, RepoStatus, RepoSummary, RpcPlace } from './types';
 
 function esc(s: string | null | undefined): string {
@@ -222,7 +222,7 @@ function connectionRow(c: RepoConnection): string {
   }).join('');
   const more = c.methodCount - c.methods.length;
   return `<details class="conn">
-    <summary><span class="conn-pair">${esc(c.caller)} → ${esc(c.implementer)}</span><span class="muted">${plural(c.methodCount, 'method')} in ${plural(c.serviceCount, 'service')}</span></summary>
+    <summary><span class="conn-pair">${esc(repoLabel(c.caller))} → ${esc(repoLabel(c.implementer))}</span><span class="muted">${plural(c.methodCount, 'method')} in ${plural(c.serviceCount, 'service')}</span></summary>
     ${rows}${more > 0 ? `<div class="muted">and ${countLabel(more)} more</div>` : ''}
   </details>`;
 }
