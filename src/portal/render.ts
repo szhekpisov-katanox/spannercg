@@ -239,11 +239,11 @@ function connectionsPanel(data: PortalData): string {
   } else {
     body = connections.map(connectionRow).join('\n');
   }
-  return `<section class="conns">
-    <h2>Connections between repos</h2>
+  return `<details class="conns" open>
+    <summary><h2>Connections between repos</h2></summary>
     <p class="muted">gRPC calls, matched by service and method name. Test files are left out.</p>
     ${body}
-  </section>`;
+  </details>`;
 }
 
 /** Changes only when the MEANINGFUL state does (a repo's status, size or
@@ -365,7 +365,11 @@ header.top{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bott
 .chip-failed,.chip-wedged{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent);border-color:color-mix(in srgb,var(--bad) 32%,transparent)}
 .chip-never{color:var(--none);background:color-mix(in srgb,var(--none) 14%,transparent);border-color:color-mix(in srgb,var(--none) 30%,transparent)}
 .conns{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);padding:14px 18px;margin:0 0 22px}
+.conns>summary{cursor:pointer;list-style:none}
+.conns>summary::-webkit-details-marker{display:none}
 .conns h2{margin:0;font-size:15px;font-weight:650}
+.conns h2::before{content:"▸ ";color:var(--muted)}
+.conns[open] h2::before{content:"▾ "}
 .conns p{margin:0 0 8px;font-size:12.5px}
 .conn{border-top:1px solid var(--border);padding:7px 0;font-size:13px}
 .conn summary{cursor:pointer;display:flex;gap:4px 14px;flex-wrap:wrap;list-style:none}

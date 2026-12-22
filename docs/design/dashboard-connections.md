@@ -14,7 +14,7 @@ The main page of `spannercg status --dashboard` shows which repo calls which ove
 
 ## What it looks like
 
-The panel sits between the repo status chips and the repo cards. Pairs are closed at first. Names are made up:
+The panel sits between the repo status chips and the repo cards. It folds, and is open at first. Pairs are closed at first. Names are made up:
 
 ```
 Connections between repos
