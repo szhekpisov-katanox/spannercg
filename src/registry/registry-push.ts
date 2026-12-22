@@ -48,8 +48,11 @@ export async function pushRegistry(opts: {
    *  Removes the registry inventory pull (~1 min at IntelliJ) from the
    *  critical path. */
   receiptsPromise?: Promise<Map<string, string>>;
+  /** Files a stateless sync did not load: their overlay rows are missing
+   *  locally, so their registry rows and receipts stay as they are. */
+  unloaded?: ReadonlySet<string>;
 }): Promise<RegistryPushResult> {
-  const { raw, queries, store, repoId, graphDatabase, beforeRequest, receiptsPromise } = opts;
+  const { raw, queries, store, repoId, graphDatabase, beforeRequest, receiptsPromise, unloaded } = opts;
   const tPush = Date.now();
   void raw;
 
@@ -66,7 +69,7 @@ export async function pushRegistry(opts: {
   );
   const receipts = await (receiptsPromise ?? store.getRegistryFiles(repoId));
   const changed = [...expected.entries()]
-    .filter(([p, fp]) => receipts.get(p) !== fp)
+    .filter(([p, fp]) => !unloaded?.has(p) && receipts.get(p) !== fp)
     .map(([p]) => p);
   const removed = [...receipts.keys()].filter((p) => !expected.has(p));
   const unchanged = localFiles.length - changed.length;

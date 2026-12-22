@@ -241,6 +241,8 @@ export async function pushGraphToSpanner(opts: {
    *  remote files-inventory pull — the claim + fence guarantee nothing
    *  wrote between the caller's diff and this push. */
   diff?: PushDiff;
+  /** See computePushDiff. Unused when `diff` is passed. */
+  unloaded?: ReadonlySet<string>;
   /** Explicit override for whether to store source bodies in `file_contents`. */
   storeSource?: boolean;
 }): Promise<PushResult> {
@@ -252,7 +254,7 @@ export async function pushGraphToSpanner(opts: {
   // Stage timing lines (CLI-only path): the tier report showed a flat
   // ~6.5-min floor for a 5-slab push — attribute it instead of guessing.
   const tDiff = Date.now();
-  const diff = opts.diff ?? (await computePushDiff(raw, queries, store));
+  const diff = opts.diff ?? (await computePushDiff(raw, queries, store, opts.unloaded));
   tlog(`[push-timing] diff ${opts.diff ? 'reused' : 'computed'} in ${Date.now() - tDiff}ms`);
   const { remoteByPath, removed, allChanged, unchanged } = diff;
   const changedSet = new Set(allChanged);
@@ -444,7 +446,12 @@ export function localSlabContext(
 export async function computePushDiff(
   raw: RawSqlite,
   queries: QueryBuilder,
-  store: SpannerStore
+  store: SpannerStore,
+  /** Files a stateless sync did not load (HydrateResult.unloaded). A version
+   *  or SCIP difference alone must not re-push them: the scratch would replace
+   *  their remote rows with a partial set. The dirty-set still applies —
+   *  hydrateDirtyFilesForPush completes those files first. */
+  unloaded?: ReadonlySet<string>
 ): Promise<PushDiff> {
   const { localFiles, localByPath, scipHashByPath, version } = localSlabContext(raw, queries);
   const localFingerprint = (f: FileRecord): string =>
@@ -455,6 +462,7 @@ export async function computePushDiff(
   const removed = remote.filter((f) => !localByPath.has(f.path)).map((f) => f.path);
   const changed = localFiles
     .filter((f) => {
+      if (unloaded?.has(f.path)) return false;
       const r = remoteByPath.get(f.path);
       return !r || computeFingerprint(r.contentHash, r.extractorVersion, r.scipDocHash) !== localFingerprint(f);
     })

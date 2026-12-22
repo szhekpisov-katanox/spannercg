@@ -68,6 +68,9 @@ export interface HydrateResult {
   inventory: number;
   changed: string[];
   removed: string[];
+  /** Unchanged files: inventoried, but their rows are NOT (fully) in the
+   *  scratch. The push must never replace their remote rows from it. */
+  unloaded: Set<string>;
   pulledNodes: number;
   pulledEdges: number;
   pulledRefs: number;
@@ -428,7 +431,8 @@ export async function hydrateScratchFromRemote(opts: {
     );
   }
 
-  return { inventory: inventory.length, changed, removed, pulledNodes, pulledEdges, pulledRefs, hydrateMs };
+  const unloaded = new Set(inventory.map((f) => f.path).filter((p) => !affectedSet.has(p)));
+  return { inventory: inventory.length, changed, removed, unloaded, pulledNodes, pulledEdges, pulledRefs, hydrateMs };
 }
 
 

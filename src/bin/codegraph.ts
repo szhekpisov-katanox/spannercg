@@ -1723,7 +1723,7 @@ program
           await hydrateDirtyFilesForPush({ queries, store });
           await store.close().catch(() => undefined);
           try {
-            await eCg.pushToSpanner({ noScip: options.scipGuard === false, storeSource: options.storeSource });
+            await eCg.pushToSpanner({ noScip: options.scipGuard === false, storeSource: options.storeSource, unloaded: h.unloaded });
           } catch (err) {
             if (isScipGuardError(err)) {
               eCg.destroy();
