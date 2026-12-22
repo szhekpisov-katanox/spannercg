@@ -25,6 +25,7 @@
  * owns them. `beforeRequest` is the fenced-read seam phase 3 fills in.
  */
 import * as fs from 'fs';
+import * as pgRegistry from './pg-registry-store'; // pg-fork: postgres backend
 import * as path from 'path';
 import {
   createSpannerClient,
@@ -43,6 +44,7 @@ import {
   type SpannerBackendKind,
   type SpannerConnectionProfile,
 } from '../db/connection-profile';
+import { GRPC_SYMBOL_PREFIX } from './grpc-links';
 import {
   chunkByBudget,
   resolveByteBudget,
@@ -213,6 +215,7 @@ export class RegistryStore {
   }
 
   static open(cfg: RegistryConfig): RegistryStore {
+    if (cfg.backend === 'postgres') return pgRegistry.openPgRegistryStore(cfg); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(cfg);
     const client = createSpannerClient(profile, { mod });
@@ -222,6 +225,7 @@ export class RegistryStore {
 
   /** Create the registry database (schema included) and open a store on it. */
   static async create(cfg: RegistryConfig): Promise<RegistryStore> {
+    if (cfg.backend === 'postgres') return pgRegistry.createPgRegistryStore(cfg); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(cfg);
     const client = createSpannerClient(profile, { mod });
@@ -240,6 +244,7 @@ export class RegistryStore {
   /** Open, creating the database when it doesn't exist (NOT_FOUND probe —
    *  same pattern as openOrCreateSpannerStore). */
   static async openOrCreate(cfg: RegistryConfig): Promise<RegistryStore> {
+    if (cfg.backend === 'postgres') return pgRegistry.openOrCreatePgRegistryStore(cfg); // pg-fork: postgres backend
     const store = RegistryStore.open(cfg);
     try {
       await store.q('SELECT 1 AS one FROM repos LIMIT 1');
@@ -647,6 +652,28 @@ export class RegistryStore {
     return {
       defs: defs.map((d) => ({ repoId: d.repo_id, filePath: d.file_path, symbolNorm: d.symbol_norm, nodeId: d.node_id, kind: d.kind ?? null })),
       refs: refs.map((r) => ({ repoId: r.repo_id, filePath: r.file_path, symbolNorm: r.symbol_norm, edgeKind: r.edge_kind, nodeId: r.node_id, occCount: Number(r.occ_count), firstLine: r.first_line === null ? null : Number(r.first_line) })),
+    };
+  }
+
+  /** The gRPC link rows (grpc-links.ts) of a set of files in one repo. Same
+   *  shape as lookupSymbol. Reads by primary-key prefix. */
+  async getGrpcRows(repoId: string, paths: string[]): Promise<SymbolLookup> {
+    const params = { repo: repoId, paths, prefix: GRPC_SYMBOL_PREFIX };
+    const [defs, refs] = await Promise.all([
+      this.q<{ file_path: string; symbol_norm: string; node_id: string; kind: string | null }>(
+        `SELECT file_path, symbol_norm, node_id, kind FROM symbol_defs
+         WHERE repo_id = @repo AND file_path IN UNNEST(@paths) AND STARTS_WITH(symbol_norm, @prefix)`,
+        params
+      ),
+      this.q<{ file_path: string; symbol_norm: string; edge_kind: string; node_id: string; occ_count: number; first_line: number | null }>(
+        `SELECT file_path, symbol_norm, edge_kind, node_id, occ_count, first_line FROM symbol_refs
+         WHERE repo_id = @repo AND file_path IN UNNEST(@paths) AND STARTS_WITH(symbol_norm, @prefix)`,
+        params
+      ),
+    ]);
+    return {
+      defs: defs.map((d) => ({ repoId, filePath: d.file_path, symbolNorm: d.symbol_norm, nodeId: d.node_id, kind: d.kind ?? null })),
+      refs: refs.map((r) => ({ repoId, filePath: r.file_path, symbolNorm: r.symbol_norm, edgeKind: r.edge_kind, nodeId: r.node_id, occCount: Number(r.occ_count), firstLine: r.first_line === null ? null : Number(r.first_line) })),
     };
   }
 

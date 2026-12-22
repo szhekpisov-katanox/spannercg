@@ -248,7 +248,8 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
     askCoords = change === true;
   }
 
-  let rawEndpoint = deps.endpoint?.trim() || existing.endpoint || DEFAULT_OMNI_ENDPOINT;
+  const existingEndpoint = existing.backend === 'postgres' ? undefined : existing.endpoint; // pg-fork: a postgres:// URL is no Omni endpoint
+  let rawEndpoint = deps.endpoint?.trim() || existingEndpoint || DEFAULT_OMNI_ENDPOINT;
   let registryDatabase =
     deps.registryDatabase?.trim() || existing.registryDatabase || REGISTRY_DEFAULT_DATABASE;
 

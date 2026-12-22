@@ -19,7 +19,7 @@
 
 import { expect } from 'vitest';
 import { parseScipSymbol, symbolHash } from '../../src/registry/symbol-parser';
-import { computeFingerprint } from '../../src/db/spanner-push';
+import { registryFingerprint } from '../../src/registry/registry-push';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -101,7 +101,7 @@ export async function sampledRowOracle(o: RowSampleOpts): Promise<void> {
         'SELECT fingerprint FROM registry_files WHERE repo_id = @r AND file_path = @p', { r: o.repoId, p: lf.path });
       expect(receipts.length, `receipt missing: ${lf.path}`).toBe(1);
       expect(receipts[0].fingerprint, `receipt fingerprint ${lf.path}`).toBe(
-        computeFingerprint(lf.content_hash, o.extractorVersion, lf.scip_doc_hash ?? undefined));
+        registryFingerprint(lf.content_hash, o.extractorVersion, lf.scip_doc_hash ?? undefined));
     }
 
     // ---- registry: symbol_defs / symbol_refs — replay the push derivation

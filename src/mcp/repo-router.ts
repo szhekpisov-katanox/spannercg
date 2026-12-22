@@ -27,7 +27,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CodeGraph } from '../index';
 import type { RegistryBackendConfig, SpannerBackendConfig } from '../db/spanner-config';
-import type { RegistryRepoRow } from '../registry/registry-store';
+import type { RegistryRepoRow, RegistryStore, SymbolLookup } from '../registry/registry-store';
 import {
   formatSpannerBackendLabel,
   fromConnectionProfile,
@@ -35,9 +35,13 @@ import {
   toConnectionProfile,
 } from '../db/connection-profile';
 
+/** The registry reads behind the cross-repo gRPC section. */
+export type LinkRegistry = Pick<RegistryStore, 'getGrpcRows' | 'lookupSymbol' | 'close'>;
+
 export interface RepoRouterDeps {
   listRepos?: () => Promise<RegistryRepoRow[]>;
   openGraph?: (cfg: SpannerBackendConfig, displayRoot: string) => Promise<CodeGraph>;
+  openRegistry?: () => Promise<LinkRegistry>;
   /** Override the freshness TTL (ms) before `resolve()` re-queries the catalog
    *  for an already-open repo handle. Defaults to `SPANNERCG_REPO_RESOLVE_TTL_MS` (5,000ms). */
   resolveFreshnessTtlMs?: number;
@@ -106,6 +110,12 @@ const HANDLE_CEILING = Number(process.env.SPANNERCG_REPO_HANDLE_CEILING ?? 64);
 // call fails fast into success-shaped outage guidance.
 const LIST_TIMEOUT_MS = Number(process.env.SPANNERCG_REPO_LIST_TIMEOUT_MS ?? 8_000);
 
+// The gRPC section runs on every query, so it gets a much shorter limit, and a
+// failure is remembered so that the next queries do not wait again.
+const LINK_TIMEOUT_MS = 1_000;
+const LINK_FAILURE_TTL_MS = 30_000;
+const LINK_CACHE_MAX = 2_000;
+
 /** Registry read didn't answer in time / at all — surfaced success-shaped by
  *  the tool layer (an environmental condition, not a malfunction). */
 export class RegistryUnavailableError extends Error {}
@@ -124,6 +134,9 @@ export class RepoRouter {
   private handles = new Map<string, Handle>();
   private opening = new Map<string, Promise<CodeGraph>>();
   private closed = false;
+  private linkRegistry: Promise<LinkRegistry> | null = null;
+  private linkCache = new Map<string, { at: number; value: Promise<SymbolLookup> }>();
+  private linkFailedAt = new Map<string, number>();
 
   /** @param reg registry coordinates (instance + optional project/db/endpoint).
    *  Only COORDS — a committed `registry` block's `repoId` rides along
@@ -136,7 +149,7 @@ export class RepoRouter {
 
   /** The instance the router serves, for display (`omni @ <endpoint>` on Omni). */
   get instanceLabel(): string {
-    return isOmniConfig(this.reg) ? formatSpannerBackendLabel(this.reg) : this.reg.instance;
+    return isOmniConfig(this.reg) || this.reg.backend === 'postgres' ? formatSpannerBackendLabel(this.reg) : this.reg.instance; // pg-fork: postgres backend
   }
 
   /** Kick off a background list fetch so the served-repo list is warm by the
@@ -184,7 +197,7 @@ export class RepoRouter {
         this.listCache = { at: nowMs(), repos };
         return repos;
       } catch (err) {
-        if (this.listCache && !isOmniConfig(this.reg)) return this.listCache.repos;
+        if (this.listCache && !isOmniConfig(this.reg) && this.reg.backend !== 'postgres') return this.listCache.repos; // pg-fork: postgres backend: no stale cache, like omni
         throw new RegistryUnavailableError(
           `The shared instance's registry (${this.instanceLabel}) is unreachable right now: ${err instanceof Error ? err.message : String(err)}`
         );
@@ -213,7 +226,7 @@ export class RepoRouter {
       // Serve a stale cache if we have one on Cloud (a transient blip shouldn't
       // drop cross-repo); on local Spanner Omni, a stopped local container must
       // surface immediately rather than masking the outage behind a stale cache.
-      if (this.listCache && !isOmniConfig(this.reg)) return this.listCache.repos;
+      if (this.listCache && !isOmniConfig(this.reg) && this.reg.backend !== 'postgres') return this.listCache.repos; // pg-fork: postgres backend: no stale cache, like omni
       throw new RegistryUnavailableError(
         `The shared instance's registry (${this.instanceLabel}) is unreachable right now: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -298,6 +311,67 @@ export class RepoRouter {
     }
   }
 
+  /** The gRPC link rows of some files in a repo. Throws within about a second
+   *  when the registry does not answer. */
+  grpcRows(repoId: string, paths: string[]): Promise<SymbolLookup> {
+    return this.linkRead(JSON.stringify([repoId, ...paths]), (reg) => reg.getGrpcRows(repoId, paths));
+  }
+
+  /** Both ends of a shared symbol, in every repo. Same limits as grpcRows. */
+  lookupSymbol(symbolHash: Buffer): Promise<SymbolLookup> {
+    return this.linkRead(symbolHash.toString('hex'), (reg) => reg.lookupSymbol(symbolHash));
+  }
+
+  /** Read another repo's graph under the same limits, to name a link's far end. */
+  readForLink<T>(repoId: string, read: (cg: CodeGraph) => Promise<T>): Promise<T> {
+    return this.bounded(`repo ${repoId}`, async () => {
+      const res = await this.resolve(repoId);
+      if (!res.ok || res.repo.repoId !== repoId) throw new Error(`"${repoId}" is not served`);
+      return read(await this.open(res.repo));
+    });
+  }
+
+  private linkRead(key: string, read: (reg: LinkRegistry) => Promise<SymbolLookup>): Promise<SymbolLookup> {
+    const now = nowMs();
+    const hit = this.linkCache.get(key);
+    if (hit && now - hit.at < (this.deps?.resolveFreshnessTtlMs ?? RESOLVE_FRESHNESS_TTL_MS)) return hit.value;
+    const value = this.bounded('registry', async () => read(await this.openLinkRegistry()));
+    if (this.linkCache.size >= LINK_CACHE_MAX) this.linkCache.clear();
+    this.linkCache.set(key, { at: now, value });
+    value.catch(() => { if (this.linkCache.get(key)?.value === value) this.linkCache.delete(key); });
+    return value;
+  }
+
+  /** One registry connection for all link reads. A failed open is not kept. */
+  private openLinkRegistry(): Promise<LinkRegistry> {
+    return (this.linkRegistry ??= (async () => {
+      if (this.deps?.openRegistry) return this.deps.openRegistry();
+      const { RegistryStore } = await import('../registry/registry-store');
+      return RegistryStore.open({
+        ...fromConnectionProfile(toConnectionProfile(this.reg)),
+        database: this.reg.database,
+      });
+    })().catch((err) => {
+      this.linkRegistry = null;
+      throw err;
+    }));
+  }
+
+  /** Run `fn` for at most LINK_TIMEOUT_MS, and fail at once for a while after
+   *  a failure. A late success clears the failure. */
+  private bounded<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const failedAt = this.linkFailedAt.get(key);
+    if (failedAt !== undefined && nowMs() - failedAt < LINK_FAILURE_TTL_MS) {
+      return Promise.reject(new RegistryUnavailableError(`${key} did not answer a moment ago`));
+    }
+    const work = fn();
+    return withTimeout(work, LINK_TIMEOUT_MS).catch((err) => {
+      this.linkFailedAt.set(key, nowMs());
+      work.then(() => this.linkFailedAt.delete(key), () => undefined);
+      throw err;
+    });
+  }
+
   private evictIdle(): void {
     const now = nowMs();
     for (const [id, h] of this.handles) {
@@ -321,6 +395,8 @@ export class RepoRouter {
   closeAll(): void {
     this.closed = true;
     for (const [id, h] of this.handles) this.dispose(id, h);
+    this.linkRegistry?.then((reg) => reg.close()).catch(() => undefined);
+    this.linkRegistry = null;
   }
 }
 

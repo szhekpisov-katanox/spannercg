@@ -1,0 +1,62 @@
+# PostgreSQL backend (pg-fork): integration suites against a postgres:16
+# service container. Unit tests and coverage stay in ci.yml, where the
+# *-pg.test.ts suites skip (no SPANNERCG_PG_URL) except their pure parts.
+
+name: PostgreSQL
+
+on:
+  push:
+    branches: [main, master, 'feat/postgres-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-integration:
+    name: PostgreSQL Integration (postgres:16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies & build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run the Postgres suites
+        env:
+          # The URL never carries the password; libpq-style PGPASSWORD does.
+          SPANNERCG_PG_URL: postgres://postgres@localhost:5432/postgres
+          PGPASSWORD: ci-only-password
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.com
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.com
+        run: npx vitest run __tests__/*-pg.test.ts __tests__/pg-architecture-guards.test.ts --maxWorkers=2 --minWorkers=1

@@ -52,6 +52,7 @@ import {
   UnresolvedReference,
 } from '../types';
 import type { GraphStore } from './driver';
+import * as pgStore from './pg-store'; // pg-fork: postgres backend
 import {
   chunkByBudget,
   resolveByteBudget,
@@ -421,6 +422,7 @@ export class SpannerStore implements GraphStore {
 
   /** Open a store on an EXISTING project database. */
   static open(opts: SpannerStoreOptions): SpannerStore {
+    if (opts.backend === 'postgres') return pgStore.openPgStore(opts); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(opts);
     const client = createSpannerClient(profile, { mod });
@@ -434,6 +436,7 @@ export class SpannerStore implements GraphStore {
    * minutes); `spannercg init --backend spanner` owns the UX for that.
    */
   static async create(opts: SpannerStoreOptions): Promise<SpannerStore> {
+    if (opts.backend === 'postgres') return pgStore.createPgStore(opts); // pg-fork: postgres backend
     const mod = loadSpannerModule();
     const profile = toConnectionProfile(opts);
     const client = createSpannerClient(profile, { mod });

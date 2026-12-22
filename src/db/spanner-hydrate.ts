@@ -68,6 +68,9 @@ export interface HydrateResult {
   inventory: number;
   changed: string[];
   removed: string[];
+  /** Unchanged files: inventoried, but their rows are NOT (fully) in the
+   *  scratch. The push must never replace their remote rows from it. */
+  unloaded: Set<string>;
   pulledNodes: number;
   pulledEdges: number;
   pulledRefs: number;
@@ -301,7 +304,14 @@ export async function hydrateScratchFromRemote(opts: {
   const parseTargets = [...changed, ...added].filter((p) => fs.existsSync(path.join(projectRoot, p)));
   for (const rel of parseTargets) {
     try {
-      const res = extractFromSource(rel, fs.readFileSync(path.join(projectRoot, rel), 'utf8'));
+      const source = fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+      const res = extractFromSource(rel, source);
+      // The Go extractor does not report an embedded `pb.Unimplemented<S>Server`.
+      // Without its node the SCIP edge to it is dropped, and with that edge the
+      // file's gRPC implementations (registry/grpc-links.ts).
+      if (rel.endsWith('.go')) {
+        for (const m of source.matchAll(/\bUnimplemented\w+Server\b/g)) referenced.add(m[0]);
+      }
       for (const r of res.unresolvedReferences) {
         referenced.add(r.referenceName);
         const tail = r.referenceName.split(/::|\./).pop();
@@ -428,7 +438,8 @@ export async function hydrateScratchFromRemote(opts: {
     );
   }
 
-  return { inventory: inventory.length, changed, removed, pulledNodes, pulledEdges, pulledRefs, hydrateMs };
+  const unloaded = new Set(inventory.map((f) => f.path).filter((p) => !affectedSet.has(p)));
+  return { inventory: inventory.length, changed, removed, unloaded, pulledNodes, pulledEdges, pulledRefs, hydrateMs };
 }
 
 

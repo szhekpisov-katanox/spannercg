@@ -2323,9 +2323,10 @@ export class CodeGraph {
    * `repoId`, with the database name from the registry (derived `cg-<repoId>`
    * on first onboarding). Incremental by content hash; the first push creates
    * the database (schema included). Writer-mode only — an attached clone has
-   * no local graph to push.
+   * no local graph to push. A stateless sync passes `unloaded`, the files
+   * whose rows its scratch does not hold; their remote rows are left alone.
    */
-  async pushToSpanner(opts?: { noScip?: boolean; storeSource?: boolean }): Promise<PushResult> {
+  async pushToSpanner(opts?: { noScip?: boolean; storeSource?: boolean; unloaded?: ReadonlySet<string> }): Promise<PushResult> {
     if (this.attachMode) {
       throw new Error('This clone is attached (read-only) — push runs from a writer clone.');
     }
@@ -2363,7 +2364,7 @@ export class CodeGraph {
       // single-target push, unchanged.
       return pushGraphToSpanner({
         raw, queries: this.queries, store: this.spannerStore, projectRoot: this.projectRoot,
-        storeSource: opts?.storeSource,
+        storeSource: opts?.storeSource, unloaded: opts?.unloaded,
       });
     }
 
@@ -2488,7 +2489,7 @@ export class CodeGraph {
       // is safely ignorable by any successor.
       stage = 'PUSH_GRAPH';
       const tDiff = Date.now();
-      const diff = await computePushDiff(raw, this.queries, this.spannerStore);
+      const diff = await computePushDiff(raw, this.queries, this.spannerStore, opts?.unloaded);
       tlog(`[push-timing] remote inventory + diff: ${Date.now() - tDiff}ms (${diff.remoteByPath.size} remote files)`);
       const tPlan = Date.now();
       if (!(await ledger.persistPlannedFiles(handle, diff.allChanged))) throw new Error('fenced while persisting the plan');
@@ -2520,7 +2521,9 @@ export class CodeGraph {
       // Takeover healing (§4.3 rule 3): clean any partial/stale rows for the
       // predecessor's planned files and force-re-push them — graph side only;
       // registry groups are receipt-atomic and self-heal through their own wall.
-      const healPaths = claim.plannedHeal.filter((p) => diff.localByPath.has(p));
+      // Unloaded files are skipped: the scratch cannot rebuild them, and their
+      // `files` row (written last) proves that their remote rows are complete.
+      const healPaths = claim.plannedHeal.filter((p) => diff.localByPath.has(p) && !opts?.unloaded?.has(p));
       if (healPaths.length > 0) {
         await guard();
         const tHealDel = Date.now();
@@ -2560,6 +2563,7 @@ export class CodeGraph {
         repoId: regCfg.repoId, graphDatabase: cfg.database,
         beforeRequest: registryGuard,
         receiptsPromise,
+        unloaded: opts?.unloaded,
       });
 
       await testSeam('before-commit', this.projectRoot);

@@ -66,6 +66,7 @@ describe('architecture guards (§5.2.4)', () => {
     for (const file of srcFiles) {
       const r = rel(file);
       if (allowed.has(r)) continue;
+      if (/\/pg-[^/]+\.ts$/.test(r)) continue; // pg-fork: Postgres backend files own their endpoint
       const lines = fs.readFileSync(file, 'utf-8').split('\n');
       lines.forEach((line, idx) => {
         // Allow CLI option parsing `opts.endpoint` in src/bin/codegraph.ts while

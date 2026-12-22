@@ -30,6 +30,7 @@ import {
   type RegistryJobEventRow,
 } from '../registry/registry-store';
 import { SpannerStore } from '../db/spanner-store';
+import { pgLimitSampling } from '../db/pg-client'; // pg-fork: postgres backend
 import {
   DEFAULT_OMNI_ENDPOINT,
   fromConnectionProfile,
@@ -279,14 +280,14 @@ export async function buildPortalData(src: PortalSources): Promise<PortalData> {
     totalBytes += repo.scale.indexedBytes;
   }
 
-  const isOmni = isOmniConfig(src.instance);
+  const isOmni = isOmniConfig(src.instance) || src.instance.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
   const instance: InstanceSummary = {
-    backend: isOmni ? 'omni' : 'cloud',
+    backend: isOmni ? src.instance.backend ?? 'omni' : 'cloud', // pg-fork: postgres backend
     ...(isOmni ? { endpoint: src.instance.endpoint ?? DEFAULT_OMNI_ENDPOINT } : {}),
     project: isOmni ? null : (src.instance.project ?? '—'),
     instance: src.instance.instance,
     registryDatabase: src.instance.registryDatabase,
-    edition: src.instance.edition ?? (isOmni ? 'OMNI' : null),
+    edition: src.instance.edition ?? (isOmniConfig(src.instance) ? 'OMNI' : null), // pg-fork: postgres backend
     processingUnits: isOmni ? null : (src.instance.processingUnits ?? null),
     repoCount: repos.length,
     totalNodes,
@@ -306,22 +307,22 @@ export async function collectPortalData(
   cfg: { registry: RegistryConfig; project: string | null; nowMs: number },
 ): Promise<PortalData> {
   const registry = RegistryStore.open(cfg.registry);
-  const isOmni = isOmniConfig(cfg.registry);
+  const isOmni = isOmniConfig(cfg.registry) || cfg.registry.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
   const sources: PortalSources = {
     instance: {
-      backend: isOmni ? 'omni' : 'cloud',
+      backend: isOmni ? cfg.registry.backend ?? 'omni' : 'cloud', // pg-fork: postgres backend
       endpoint: isOmni ? (cfg.registry.endpoint ?? DEFAULT_OMNI_ENDPOINT) : null,
       project: isOmni ? null : cfg.project,
       instance: cfg.registry.instance,
       registryDatabase: cfg.registry.database ?? 'codegraph-registry',
-      edition: isOmni ? 'OMNI' : null,
+      edition: isOmniConfig(cfg.registry) ? 'OMNI' : null, // pg-fork: postgres backend
       processingUnits: null,
     },
     nowMs: cfg.nowMs,
     listRepos: () => registry.listRepos(),
     listRecentJobs: (repoId) => registry.listRecentJobs(repoId),
     getJobEvents: (repoId, jobId) => registry.getJobEvents(repoId, jobId),
-    sampleGraph: (repo) => sampleGraphDb(repo, cfg.registry),
+    sampleGraph: pgLimitSampling(cfg.registry.backend, (repo: RegistryRepoRow) => sampleGraphDb(repo, cfg.registry)), // pg-fork: bounded connections on postgres
   };
   try {
     return await buildPortalData(sources);

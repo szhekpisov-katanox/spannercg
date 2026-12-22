@@ -27,6 +27,7 @@
  */
 
 import type { SpannerBackendConfig } from './spanner-config';
+import * as pgProfile from './pg-profile'; // pg-fork: postgres backend
 import {
   formatSpannerBackendLabel,
   isOmniConfig,
@@ -63,6 +64,7 @@ const GRPC = { DEADLINE_EXCEEDED: 4, NOT_FOUND: 5, PERMISSION_DENIED: 7, UNAUTHE
  * user knows whether they're expired or never signed in.
  */
 export function authErrorHint(err: unknown): string | null {
+  const pg = pgProfile.pgAuthErrorHint(err); if (pg !== undefined) return pg; // pg-fork: postgres backend
   const code = (err as { grpcCode?: number; code?: number })?.grpcCode ?? (err as { code?: number })?.code;
   const msg = err instanceof Error ? err.message : String(err);
   // Expired sign-in / org reauth session policy: the OAuth token endpoint
@@ -84,6 +86,7 @@ export function classifySpannerError(
   err: unknown,
   cfg: { backend?: SpannerBackendKind; gcpProjectId?: string; instance: string; database?: string; endpoint?: string }
 ): string {
+  const pg = pgProfile.pgClassifyError(err, cfg); if (pg) return pg; // pg-fork: postgres backend
   const isOmni = isOmniConfig(cfg);
   if (!isOmni) {
     const authHint = authErrorHint(err);

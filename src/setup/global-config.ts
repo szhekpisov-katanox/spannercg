@@ -25,6 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { SpannerBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
+import { pgBackendValue } from '../db/pg-profile'; // pg-fork: postgres backend
 
 export interface GlobalSpannerConfig {
   backend?: SpannerBackendKind;
@@ -67,7 +68,7 @@ export function readGlobalConfig(env: NodeJS.ProcessEnv = process.env): GlobalSp
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const c = parsed as Record<string, unknown>;
       return {
-        backend: c.backend === 'cloud' || c.backend === 'omni' ? c.backend : undefined,
+        backend: c.backend === 'cloud' || c.backend === 'omni' ? c.backend : pgBackendValue(c.backend), // pg-fork: postgres backend
         project: typeof c.project === 'string' ? c.project : undefined,
         instance: typeof c.instance === 'string' ? c.instance : undefined,
         registryDatabase: typeof c.registryDatabase === 'string' ? c.registryDatabase : undefined,
@@ -133,6 +134,7 @@ export function writeConnectionProfile(
   env: NodeJS.ProcessEnv = process.env
 ): string {
   const regOpt = opts?.registryDatabase !== undefined ? { registryDatabase: opts.registryDatabase } : {};
+  if (profile.backend === 'postgres') return writeGlobalConfig({ ...profile, project: undefined, instance: undefined, ...regOpt }, env); // pg-fork: postgres backend
   if (profile.backend === 'omni') {
     return writeGlobalConfig(
       {
@@ -161,7 +163,7 @@ export function resolveGlobalDefault(env: NodeJS.ProcessEnv = process.env): Glob
   const envBackend = env.SPANNERCG_SPANNER_BACKEND?.trim();
   const hasEnvCloud = Boolean(env.SPANNERCG_SPANNER_INSTANCE || env.SPANNERCG_SPANNER_PROJECT);
   const backend: SpannerBackendKind | undefined =
-    envBackend === 'cloud' || envBackend === 'omni'
+    envBackend === 'cloud' || envBackend === 'omni' || envBackend === 'postgres' // pg-fork: postgres backend
       ? envBackend
       : hasEnvCloud
         ? 'cloud'

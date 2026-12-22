@@ -49,7 +49,8 @@ import { isGeneratedFile } from '../extraction/generated-detection';
 import { scanDynamicDispatch } from './dynamic-boundaries';
 import { createSourceProvider, type SourceProvider } from './source-provider';
 import { RepoRouter, RegistryUnavailableError, type RepoInfo } from './repo-router';
-import { AttachResolutionError } from '../db/attach-resolver';
+import { renderGrpcSection, type GrpcSide } from './grpc-section';
+import { AttachResolutionError, resolveRegistryTarget } from '../db/attach-resolver';
 import { getUpdateNotice } from '../upgrade/update-check';
 
 /**
@@ -916,6 +917,12 @@ export class ToolHandler {
   // Cross-repo routing (E3 / task #54): serves repos by name off the shared
   // instance. Null when no registry is resolvable (pure local, no backend).
   private repoRouter: RepoRouter | null = null;
+  // Which repo a router-opened graph is, for the cross-repo gRPC section.
+  private routedRepoIds: WeakMap<CodeGraph, string> = new WeakMap();
+  // Registry access for that section where no router is bound: the query-pool
+  // workers and the CLI. Kept apart from `repoRouter`, which decides whether
+  // the `repo` argument and spannercg_list_repos are offered.
+  private linkRouter: { key: string; router: RepoRouter } | null = null;
   // Per-start-path cache of the git worktree/index mismatch (issue #155). The
   // mismatch is a fixed property of (where the request came from → which
   // .spannercg/ it resolves to), so the up-to-two `git rev-parse` spawns run
@@ -1303,7 +1310,9 @@ export class ToolHandler {
     }
     if (res.ok) {
       try {
-        return await this.repoRouter.open(res.repo);
+        const cg = await this.repoRouter.open(res.repo);
+        this.routedRepoIds.set(cg, res.repo.repoId);
+        return cg;
       } catch (err) {
         // The repo resolves, but its graph isn't servable yet — never created,
         // mid-first-push, or being rebuilt (schema_version not stamped). An
@@ -1369,6 +1378,38 @@ export class ToolHandler {
     // Dispose cross-repo handles too (E3 / task #54) — each holds a Spanner
     // connection; leaving them open leaks on daemon shutdown.
     try { this.repoRouter?.closeAll(); } catch { /* best effort */ }
+    this.linkRouter?.router.closeAll();
+    this.linkRouter = null;
+  }
+
+  /** The repo id of a graph and a router to its registry, or null when the
+   *  repo has no identity or this machine has no registry. */
+  private linkTarget(cg: CodeGraph): { repoId: string; router: RepoRouter } | null {
+    const routed = this.routedRepoIds.get(cg);
+    if (routed && this.repoRouter) return { repoId: routed, router: this.repoRouter };
+    try {
+      const target = resolveRegistryTarget(cg.getProjectRoot());
+      if (!target) return null;
+      const { repoId, ...coords } = target;
+      if (this.repoRouter) return { repoId, router: this.repoRouter };
+      const key = JSON.stringify(coords);
+      if (this.linkRouter?.key !== key) {
+        this.linkRouter?.router.closeAll();
+        this.linkRouter = { key, router: new RepoRouter(coords) };
+      }
+      return { repoId, router: this.linkRouter.router };
+    } catch {
+      return null; // unusable registry settings: reported by the commands that need them
+    }
+  }
+
+  /** The cross-repo gRPC section for the symbols an answer shows, with its
+   *  leading blank line, or '' when there is nothing to add. Never throws. */
+  private async grpcSection(cg: CodeGraph, shown: Iterable<Node>, sides: GrpcSide[], impact = false): Promise<string> {
+    const target = this.linkTarget(cg);
+    if (!target) return '';
+    const section = await renderGrpcSection({ cg, ...target, shown: [...shown], sides, impact });
+    return section && `\n\n${section}`;
   }
 
   /**
@@ -1939,17 +1980,19 @@ export class ToolHandler {
       return { callers, labels };
     };
 
+    const grpc = await this.grpcSection(cg, groups.flat(), ['callers']);
+
     // Single definition (or same-file overloads): the familiar flat list.
     if (groups.length === 1) {
       const { callers, labels } = await collect(groups[0]!);
       if (callers.length === 0) {
-        return this.textResult(`No callers found for "${symbol}"${allMatches.note}${filterNote}`);
+        return this.textResult(`No callers found for "${symbol}"${allMatches.note}${filterNote}${grpc}`);
       }
       // A successful `file` narrowing makes the multi-symbol aggregation note
       // stale — suppress it.
       const note = fileFilter && !filteredOut ? '' : allMatches.note;
       const formatted = this.formatNodeList(callers.slice(0, limit), `Callers of ${symbol}`, labels) + note + filterNote;
-      return this.textResult(this.truncateOutput(formatted));
+      return this.textResult(this.truncateOutput(formatted, grpc));
     }
 
     // Multiple DISTINCT definitions (#764): one section per definition so an
@@ -1971,7 +2014,7 @@ export class ToolHandler {
         lines.push(`- ${node.name} (${node.kind}) - ${node.filePath}${location}${label ? ` — via ${label}` : ''}`);
       }
     }
-    return this.textResult(this.truncateOutput(lines.join('\n') + filterNote));
+    return this.textResult(this.truncateOutput(lines.join('\n') + filterNote, grpc));
   }
 
   /**
@@ -2012,16 +2055,18 @@ export class ToolHandler {
       return { callees, labels };
     };
 
+    const grpc = await this.grpcSection(cg, groups.flat(), ['implementations']);
+
     if (groups.length === 1) {
       const { callees, labels } = await collect(groups[0]!);
       if (callees.length === 0) {
-        return this.textResult(`No callees found for "${symbol}"${allMatches.note}${filterNote}`);
+        return this.textResult(`No callees found for "${symbol}"${allMatches.note}${filterNote}${grpc}`);
       }
       // A successful `file` narrowing makes the multi-symbol aggregation note
       // stale — suppress it.
       const note = fileFilter && !filteredOut ? '' : allMatches.note;
       const formatted = this.formatNodeList(callees.slice(0, limit), `Callees of ${symbol}`, labels) + note + filterNote;
-      return this.textResult(this.truncateOutput(formatted));
+      return this.textResult(this.truncateOutput(formatted, grpc));
     }
 
     // Multiple DISTINCT definitions (#764): per-definition sections.
@@ -2041,7 +2086,7 @@ export class ToolHandler {
         lines.push(`- ${node.name} (${node.kind}) - ${node.filePath}${location}${label ? ` — via ${label}` : ''}`);
       }
     }
-    return this.textResult(this.truncateOutput(lines.join('\n') + filterNote));
+    return this.textResult(this.truncateOutput(lines.join('\n') + filterNote, grpc));
   }
 
   /**
@@ -2065,6 +2110,7 @@ export class ToolHandler {
       ? `\n\n> **Note:** no definition of "${symbol}" matches file "${fileFilter}" — showing all definitions instead.`
       : '';
 
+    const impacted = new Map<string, Node>();
     const impactOf = async (defNodes: Node[]) => {
       const mergedNodes = new Map<string, Node>();
       const mergedEdges: Edge[] = [];
@@ -2073,6 +2119,7 @@ export class ToolHandler {
         const impact = await cg.getImpactRadius(node.id, depth);
         for (const [id, n] of impact.nodes) {
           mergedNodes.set(id, n);
+          impacted.set(id, n);
         }
         for (const e of impact.edges) {
           const key = `${e.source}->${e.target}:${e.kind}`;
@@ -2088,7 +2135,7 @@ export class ToolHandler {
     // Single definition (or same-file overloads): the familiar merged report.
     if (groups.length === 1) {
       const formatted = this.formatImpact(symbol, await impactOf(groups[0]!)) + (fileFilter && !filteredOut ? "" : allMatches.note) + filterNote;
-      return this.textResult(this.truncateOutput(formatted));
+      return this.textResult(this.truncateOutput(formatted, await this.grpcSection(cg, impacted.values(), ['callers'], true)));
     }
 
     // Multiple DISTINCT definitions (#764): a blast radius PER definition —
@@ -2105,7 +2152,7 @@ export class ToolHandler {
         this.formatImpact(`${head.qualifiedName} (${head.filePath}${line})`, await impactOf(group))
       );
     }
-    return this.textResult(this.truncateOutput(sections.join('\n') + filterNote));
+    return this.textResult(this.truncateOutput(sections.join('\n') + filterNote, await this.grpcSection(cg, impacted.values(), ['callers'], true)));
   }
 
   /**
@@ -4490,7 +4537,9 @@ export class ToolHandler {
     // externalize territory.
     const output = flow.text + lines.join('\n');
 
-    const hardCeiling = Math.min(Math.round(budget.maxOutputChars * 1.5), 25000);
+    const grpc = await this.grpcSection(
+      cg, renderedFilePaths.flatMap((fp) => fileGroups.get(fp)?.nodes ?? []), ['callers', 'implementations']);
+    const hardCeiling = Math.min(Math.round(budget.maxOutputChars * 1.5), 25000) - grpc.length;
     let finalText: string;
     if (output.length > hardCeiling) {
       // Cut at a FILE-SECTION boundary (the last ``**` `` file header before the
@@ -4528,7 +4577,7 @@ export class ToolHandler {
       : `Found ${subgraph.nodes.size} symbol${subgraph.nodes.size === 1 ? '' : 's'} across ${fileGroups.size} file${fileGroups.size === 1 ? '' : 's'}.`;
     finalText = finalText.replace(SUMMARY_SENTINEL, summaryLine);
 
-    return this.textResult(finalText);
+    return this.textResult(finalText + grpc);
   }
 
   /**
@@ -5446,14 +5495,16 @@ export class ToolHandler {
   }
 
   /**
-   * Truncate output if it exceeds the maximum length
+   * Truncate output if it exceeds the maximum length. `tail` is always kept:
+   * the text is cut earlier to make room for it.
    */
-  private truncateOutput(text: string): string {
-    if (text.length <= MAX_OUTPUT_LENGTH) return text;
-    const truncated = text.slice(0, MAX_OUTPUT_LENGTH);
+  private truncateOutput(text: string, tail = ''): string {
+    const max = MAX_OUTPUT_LENGTH - tail.length;
+    if (text.length <= max) return text + tail;
+    const truncated = text.slice(0, max);
     const lastNewline = truncated.lastIndexOf('\n');
-    const cutPoint = lastNewline > MAX_OUTPUT_LENGTH * 0.8 ? lastNewline : MAX_OUTPUT_LENGTH;
-    return truncated.slice(0, cutPoint) + '\n\n... (output truncated)';
+    const cutPoint = lastNewline > max * 0.8 ? lastNewline : max;
+    return truncated.slice(0, cutPoint) + '\n\n... (output truncated)' + tail;
   }
 
   // =========================================================================
