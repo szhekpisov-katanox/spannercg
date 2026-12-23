@@ -144,9 +144,13 @@ export const kotlinExtractor: LanguageExtractor = {
       // Walk to the nearest enclosing definition: a function body / init / lambda
       // means it's a local; `object`/`companion object` is a constant scope; a
       // `class_declaration` (covers class/interface/enum) is an instance scope.
+      // A member of an `object : T { … }` expression is instance state too, unless
+      // the expression itself sits in a function.
       let scope: 'local' | 'const' | 'instance' = 'const';
+      let inObjectLiteral = false;
       for (let p = node.parent; p; p = p.parent) {
         const pt = p.type;
+        if (pt === 'object_literal') inObjectLiteral = true;
         if (
           pt === 'function_body' || pt === 'function_declaration' ||
           pt === 'lambda_literal' || pt === 'anonymous_initializer' ||
@@ -156,6 +160,7 @@ export const kotlinExtractor: LanguageExtractor = {
         if (pt === 'class_declaration') { scope = 'instance'; break; }
       }
       if (scope === 'local') return true; // a local — don't extract
+      if (inObjectLiteral) scope = 'instance';
 
       const binding = node.namedChildren.find((c) => c.type === 'binding_pattern_kind');
       const isVal = binding != null && getNodeText(binding, ctx.source) === 'val';
@@ -165,7 +170,14 @@ export const kotlinExtractor: LanguageExtractor = {
       const sig = typeNode
         ? `${isVal ? 'val' : 'var'} ${name}: ${getNodeText(typeNode, ctx.source)}`
         : undefined;
-      ctx.createNode(kind, name, node, { signature: sig });
+      const property = ctx.createNode(kind, name, node, { signature: sig });
+      // `val x = object : T { … }` — the members are real methods, so walk them.
+      const objectLiteral = node.namedChildren.find((c) => c.type === 'object_literal');
+      if (property && objectLiteral) {
+        ctx.pushScope(property.id);
+        ctx.visitNode(objectLiteral);
+        ctx.popScope();
+      }
       return true;
     }
 

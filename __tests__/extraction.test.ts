@@ -1949,6 +1949,67 @@ fun render(repository: Repository) {}
     expect(result.nodes.some((n) => n.kind === 'function' && n.name === 'after')).toBe(true);
   });
 
+  it('should extract the members of an object expression assigned to a property', () => {
+    const code = `
+interface Validator<T> {
+  fun T.validate(): Boolean
+}
+
+val userValidator =
+  object : Validator<User> {
+    private val limit = 10
+
+    override fun User.validate(): Boolean = isShort(name)
+  }
+
+class Service {
+  private val listener = object : Base(), Listener {
+    override fun onEvent() { handle() }
+  }
+}
+`;
+    const result = extractFromSource('validators.kt', code);
+    const byName = (name: string) => result.nodes.find((n) => n.name === name);
+    const parentOf = (id?: string) => result.edges.find((e) => e.kind === 'contains' && e.target === id)?.source;
+    const supertypes = (id?: string) => result.unresolvedReferences
+      .filter((r) => r.fromNodeId === id && r.referenceKind === 'extends').map((r) => r.referenceName);
+
+    // Top-level property: property > anonymous class > members.
+    expect(byName('userValidator')?.kind).toBe('constant');
+    const validator = byName('<Validator$anon@7>');
+    expect(validator?.kind).toBe('class');
+    expect(parentOf(validator?.id)).toBe(byName('userValidator')?.id);
+    expect(supertypes(validator?.id)).toEqual(['Validator']);
+    expect(byName('limit')?.kind).toBe('field');
+
+    const validate = result.nodes.find((n) => n.name === 'validate' && n.startLine === 10);
+    expect(validate?.kind).toBe('method');
+    expect(parentOf(validate?.id)).toBe(validator?.id);
+    expect(result.unresolvedReferences.find((r) => r.referenceName === 'isShort')?.fromNodeId).toBe(validate?.id);
+
+    // Class property, with a superclass call and an interface.
+    expect(byName('listener')?.kind).toBe('field');
+    const listener = byName('<Base$anon@14>');
+    expect(supertypes(listener?.id)).toEqual(['Base', 'Listener']);
+    expect(byName('onEvent')?.kind).toBe('method');
+    expect(parentOf(byName('onEvent')?.id)).toBe(listener?.id);
+  });
+
+  it('should extract an object expression without a supertype', () => {
+    const result = extractFromSource('counter.kt', 'val counter = object {\n  fun next() = 1\n}\n');
+    const anon = result.nodes.find((n) => n.name === '<Object$anon@1>');
+    expect(anon?.kind).toBe('class');
+    expect(result.nodes.find((n) => n.name === 'next')?.kind).toBe('method');
+    expect(result.unresolvedReferences.filter((r) => r.referenceKind === 'extends')).toEqual([]);
+  });
+
+  it('should not turn locals of an object expression inside a function into nodes', () => {
+    const code = 'fun make() = object : Listener {\n  val state = 1\n  override fun onEvent() { val local = 2 }\n}\n';
+    const result = extractFromSource('make.kt', code);
+    expect(result.nodes.some((n) => n.name === 'onEvent')).toBe(true);
+    expect(result.nodes.some((n) => n.name === 'state' || n.name === 'local')).toBe(false);
+  });
+
   it('should extract methods from interface with nested fun interface', () => {
     // When an interface contains a nested `fun interface`, tree-sitter misparsed
     // the parent body as ERROR. Methods inside should still be extracted.

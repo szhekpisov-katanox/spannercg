@@ -16,7 +16,8 @@
 //! modifiers → the node DECORATORS wire field, on every created node — the
 //! KMP synthesizer's input). Preserved on purpose: the FIELD_COUNT-0 dead
 //! cluster (no signatures, ZERO type-annotation refs), hook-consumed property
-//! initializers emitting nothing, the bodiless-class header re-walk asymmetry,
+//! initializers emitting nothing (object expressions excepted), the
+//! bodiless-class header re-walk asymmetry,
 //! enum-entry bodies being invisible, KDoc (`multiline_comment`) never being
 //! a docstring AND chain-breaking, comment-gluing into import/package extents,
 //! `@Anno(args)` emitting nothing while `@Anno` emits decorates, zero
@@ -609,9 +610,11 @@ impl<'t> Walker<'t> {
 
         // Scope walk up the parent chain — first match wins.
         let mut scope: &str = "const";
+        let mut in_object_literal = false;
         let mut p = node.parent();
         while let Some(pn) = p {
             match pn.kind() {
+                "object_literal" => in_object_literal = true,
                 "function_body" | "function_declaration" | "lambda_literal"
                 | "anonymous_initializer" | "control_structure_body" | "getter" | "setter" => {
                     scope = "local";
@@ -632,6 +635,9 @@ impl<'t> Walker<'t> {
         if scope == "local" {
             return true; // a local — extract nothing, subtree still scanned
         }
+        if in_object_literal {
+            scope = "instance";
+        }
 
         let binding = (0..node.named_child_count())
             .filter_map(|i| node.named_child(i))
@@ -647,7 +653,16 @@ impl<'t> Walker<'t> {
         // The `type`-field signature read is dead (zero fields) → signature
         // undefined; NO docstring/visibility/isStatic — the modifiers merge in
         // create_node still decorates expect/actual properties.
-        self.create_node(kind, &name, node, Extra::default());
+        let row = self.create_node(kind, &name, node, Extra::default());
+        // `val x = object : T { … }` — walk the members under the property.
+        let object_literal = (0..node.named_child_count())
+            .filter_map(|i| node.named_child(i))
+            .find(|c| c.kind() == "object_literal");
+        if let (Some(row), Some(object_literal)) = (row, object_literal) {
+            self.stack.push(Scope { row, kind, name });
+            self.visit_node(object_literal);
+            self.stack.pop();
+        }
         true
     }
 
@@ -708,10 +723,13 @@ impl<'t> Walker<'t> {
             self.extract_import(node);
         } else if kind == "call_expression" {
             self.extract_call(node);
+        } else if kind == "object_literal" {
+            self.extract_object_literal(node);
+            skip_children = true;
         }
         // companion_object, anonymous_initializer, secondary_constructor,
-        // getter/setter siblings, file_annotation, object_literal, if/when at
-        // top level: no branch — recursed (calls attribute to the stack top).
+        // getter/setter siblings, file_annotation, if/when at top level: no
+        // branch — recursed (calls attribute to the stack top).
 
         if !skip_children {
             for i in 0..node.named_child_count() {
@@ -1112,6 +1130,35 @@ impl<'t> Walker<'t> {
                 self.push_ref_at(owner, &text.to_string(), edge_kind_index("references").unwrap(), recv);
             }
         }
+    }
+
+    /// extractKotlinObjectLiteral — `object : T { ... }` as `<T$anon@line>`.
+    fn extract_object_literal(&mut self, node: Node<'t>) {
+        fn first_type_identifier<'t>(node: Node<'t>) -> Option<Node<'t>> {
+            if node.kind() == "type_identifier" {
+                return Some(node);
+            }
+            (0..node.named_child_count())
+                .filter_map(|i| node.named_child(i))
+                .find_map(first_type_identifier)
+        }
+        let type_name = (0..node.named_child_count())
+            .filter_map(|i| node.named_child(i))
+            .find(|c| c.kind() == "delegation_specifier")
+            .and_then(first_type_identifier)
+            .map(|t| self.text(t).to_string())
+            .unwrap_or_else(|| "Object".to_string());
+        let name = format!("<{type_name}$anon@{}>", node.start_position().row + 1);
+        let Some(row) = self.create_node("class", &name, node, Extra::default()) else { return };
+        self.extract_inheritance(node, row);
+
+        self.stack.push(Scope { row, kind: "class", name });
+        for i in 0..node.named_child_count() {
+            if let Some(c) = node.named_child(i) {
+                self.visit_node(c);
+            }
+        }
+        self.stack.pop();
     }
 
     /// extractInheritance — delegation_specifier: user_type ?? its
