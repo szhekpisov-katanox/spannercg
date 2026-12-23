@@ -76,7 +76,25 @@ function isFunInterfaceNode(node: SyntaxNode): boolean {
   return hasFun && hasInterfaceType;
 }
 
+const NAMED_DESTRUCTURING = /\((\s*)(val|var)(\s)([^()]*)\)(?=\s*(=(?!=)|->|in\b))/g;
+
+/**
+ * Rewrite name-based destructuring, which the grammar doesn't know, to the
+ * positional form it does: `(val a, val b) = x` → `val (a,     b) = x`, and in a
+ * `for` or lambda header `(val a, val b)` → `(    a,     b)`. The rename in
+ * `(val a = first)` is blanked. Same length, so no position moves. Left alone,
+ * the parse error can swallow the enclosing function, or the rest of the file.
+ */
+export function rewriteNamedDestructuring(source: string): string {
+  const blank = (text: string): string => text.replace(/\S/g, ' ');
+  return source.replace(NAMED_DESTRUCTURING, (_match, gap, keyword, space, entries, next) => {
+    const names = entries.replace(/\b(?:val|var)\b/g, blank).replace(/=[^,]*/g, blank);
+    return next === '=' ? `${keyword}${gap}${space}(${names})` : `(${gap}${blank(keyword)}${space}${names})`;
+  });
+}
+
 export const kotlinExtractor: LanguageExtractor = {
+  preParse: rewriteNamedDestructuring,
   functionTypes: ['function_declaration'],
   classTypes: ['class_declaration'],
   methodTypes: ['function_declaration'], // Methods are functions inside classes
