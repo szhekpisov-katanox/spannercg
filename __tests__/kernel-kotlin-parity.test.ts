@@ -22,10 +22,10 @@
  * zero instantiates, the #750 capitalized-chain re-encode, paren-then-
  * lambda garbage callees, `${X}`-reads-vs-`$X`-non-reads value refs and the
  * packaged-file target drop) plus a `.kts` script fixture (file-attributed
- * top-level calls), with in-memory CRLF variants (#1329), and two defer
- * fixtures — a `fun interface` file and a PHANTOM error (a one-line class
- * body sets hasError with a complete, ERROR-node-free CST; the kernel
- * trusts the flag).
+ * top-level calls), with in-memory CRLF variants (#1329), a `fun interface`
+ * file (preParse blanks the `fun`), and a defer fixture — a PHANTOM error (a
+ * one-line class body sets hasError with a complete, ERROR-node-free CST; the
+ * kernel trusts the flag).
  *
  * The full-repo sweep lives in scripts/kernel-parity.mjs (okio/okhttp/
  * kotlinx.coroutines — expected deferrals 23/49/51, grammar-inherent).
@@ -123,16 +123,9 @@ describe.skipIf(!kernelBuilt)('kernel Kotlin extraction parity', () => {
     });
   }
 
-  it('fun-interface files defer to the wasm extractor (grammar-inherent error)', () => {
-    const src = 'package p\n\nfun interface Transformer {\n    fun transform(x: Int): Int\n}\n\nfun after() { work() }\n';
-    process.env.SPANNERCG_KERNEL_LANGS = 'all';
-    delete process.env.SPANNERCG_KERNEL;
-    expect(tryKernelExtract('src/FunIface.kt', src, 'kotlin')).toBeNull();
-    process.env.SPANNERCG_KERNEL = '0';
-    const viaWasm = extractFromSource('src/FunIface.kt', src, 'kotlin');
-    delete process.env.SPANNERCG_KERNEL;
-    // The wasm arm's misparse-recovery hook still mints the interface node.
-    expect(viaWasm.nodes.some((n) => n.kind === 'interface' && n.name === 'Transformer')).toBe(true);
+  it('fun-interface files parse cleanly on both arms (preParse blanks the `fun`)', () => {
+    const src = 'package p\n\nfun interface Transformer<A, B> {\n    fun transform(x: A): B\n}\n\nfun after() { work() }\n';
+    assertParity('src/FunIface.kt', src);
   });
 
   it('PHANTOM errors defer too — hasError with a complete, ERROR-node-free CST', () => {
