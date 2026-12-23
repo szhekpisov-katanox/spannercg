@@ -1280,6 +1280,11 @@ export class TreeSitterExtractor {
         skipChildren = true;
       }
     }
+    // Kotlin `object : T { ... }` — the same idea as the anonymous class above.
+    else if (nodeType === 'object_literal' && this.language === 'kotlin') {
+      this.extractKotlinObjectLiteral(node);
+      skipChildren = true;
+    }
     // (Decorator handling lives inside the symbol-creating extractors
     // — extractClass / extractFunction / extractProperty — because the
     // decorator node sits BEFORE the symbol in the AST and the walker
@@ -4890,6 +4895,26 @@ export class TreeSitterExtractor {
       const child = body.namedChild(i);
       if (child) this.visitNode(child);
     }
+    this.nodeStack.pop();
+  }
+
+  /**
+   * Extract a Kotlin object expression — `object : T { ...members }` — as a
+   * `class` node named `<T$anon@line>` (`Object` without a supertype), like the
+   * Java/C# anonymous classes above. Its `extends` references let the
+   * interface→impl synthesizer bridge T's methods to the overrides.
+   */
+  private extractKotlinObjectLiteral(node: SyntaxNode): void {
+    const supertype = node.namedChildren
+      .find((c: SyntaxNode) => c.type === 'delegation_specifier')
+      ?.descendantsOfType('type_identifier')[0];
+    const typeName = supertype ? getNodeText(supertype, this.source) : 'Object';
+    const classNode = this.createNode('class', `<${typeName}$anon@${node.startPosition.row + 1}>`, node, {});
+    if (!classNode) return;
+    this.extractInheritance(node, classNode.id);
+
+    this.nodeStack.push(classNode.id);
+    for (const child of node.namedChildren) this.visitNode(child);
     this.nodeStack.pop();
   }
 

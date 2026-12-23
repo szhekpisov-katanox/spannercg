@@ -271,3 +271,17 @@ fun labeledLambda() {
 }
 
 fun whereClause(): Int where Int : Comparable<Int> = 1
+
+val topLevelAnon = object : Drawable, Comparable<Int> {
+    private val limit = 3
+    override fun draw() { helper(limit) }
+    fun String.shorten(): String = take(limit)
+}
+
+class HoldsAnon {
+    private val plain = object {
+        val inner = object : SealedOp() {
+            fun deep() = helper(1)
+        }
+    }
+}
