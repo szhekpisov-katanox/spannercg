@@ -20,6 +20,7 @@ import { CodeGraph } from '../src';
 import { extractFromSource, scanDirectory, buildDefaultIgnore, discoverEmbeddedRepoRoots, buildScopeIgnore } from '../src/extraction';
 import { detectLanguage, isLanguageSupported, getSupportedLanguages, initGrammars, loadAllGrammars, isSourceFile } from '../src/extraction/grammars';
 import { stripCppTemplateArgs, blankCppExportMacros, blankCppInlineMacros, blankMetalAttributes, blankCudaConstructs, blankCppAnnotationMacroCalls, blankCppApiPrefixMacros, blankCppInlineAnnotationMacros, blankCLeadingAttrMacros, recoverMangledCppName } from '../src/extraction/languages/c-cpp';
+import { rewriteNamedDestructuring } from '../src/extraction/languages/kotlin';
 import { normalizePath } from '../src/utils';
 
 beforeAll(async () => {
@@ -1874,6 +1875,57 @@ fun interface Interceptor {
     const ifaceNode = result.nodes.find((n) => n.kind === 'interface');
     expect(ifaceNode).toBeDefined();
     expect(ifaceNode?.name).toBe('Interceptor');
+  });
+
+  it('should keep a function that uses name-based destructuring', () => {
+    // `(val a, val b) = x` is unknown to the grammar. Inside a nested block the
+    // parse error used to take the whole enclosing function with it.
+    const code = `
+fun Route.reportRoutes(repository: Repository) {
+    get("/report") {
+        if (repository.isReady) {
+            val report = repository.load()
+            (val added, val removed) = report
+            if (added.isEmpty()) return@get
+        }
+        render(repository)
+    }
+}
+
+fun render(repository: Repository) {}
+`;
+    const result = extractFromSource('routes.kt', code);
+
+    const routes = result.nodes.find((n) => n.name === 'reportRoutes');
+    expect(routes?.startLine).toBe(2);
+    expect(routes?.endLine).toBe(11);
+
+    const render = result.unresolvedReferences.find((r) => r.referenceName === 'render');
+    expect(render).toMatchObject({ fromNodeId: routes?.id, line: 9, column: 8 });
+  });
+
+  it.each([
+    ['val', '(val a, val b) = pair', 'val (a,     b) = pair'],
+    ['var', '(var a, var b) = pair', 'var (a,     b) = pair'],
+    ['one entry', '(val a) = pair', 'val (a) = pair'],
+    ['types', '(val a: Int, val b: List<Int>) = pair', 'val (a: Int,     b: List<Int>) = pair'],
+    ['renamed entries', '(val a = first, val b) = pair', 'val (a        ,     b) = pair'],
+    ['several lines', '(\n  val a,\n  val b,\n) = pair', 'val\n   (a,\n      b,\n) = pair'],
+    ['for loop', 'for ((val a, val b) in pairs) {}', 'for ((    a,     b) in pairs) {}'],
+    ['lambda', 'pairs.map { (val a, val b) -> a }', 'pairs.map { (    a,     b) -> a }'],
+  ])('should rewrite name-based destructuring without moving anything: %s', (_label, source, expected) => {
+    const rewritten = rewriteNamedDestructuring(source);
+    expect(rewritten).toBe(expected);
+    expect(rewritten).toHaveLength(source.length);
+  });
+
+  it.each([
+    'val (a, b) = pair',
+    'class Point(val x: Int, val y: Int) : Base()',
+    'class Point(val x: Int, val y: Int)\n\nval origin = Point(0, 0)',
+    'check(value == other)',
+  ])('should leave other parentheses alone: %s', (source) => {
+    expect(rewriteNamedDestructuring(source)).toBe(source);
   });
 
   it('should extract methods from interface with nested fun interface', () => {
