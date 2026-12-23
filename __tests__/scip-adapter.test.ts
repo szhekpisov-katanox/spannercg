@@ -162,7 +162,18 @@ describe('parseSymbolName', () => {
     expect(parseSymbolName(SYM.base)).toEqual({ name: 'Base', shape: 'type' });
   });
 
-  it('rejects locals and packages', () => {
+  it.each([
+    ['rust-analyzer cargo demo 0.1.0 impl#[Store]put().', 'put'],
+    ['rust-analyzer cargo demo 0.1.0 impl#[`Wrap<T>`]get().', 'get'],
+    ['rust-analyzer cargo demo 0.1.0 impl#[Store][Named]name().', 'name'],
+    ['rust-analyzer cargo demo 0.1.0 run().', 'run'],
+    ['pkg/`a]b`().', 'a]b'],
+  ])('parses the method name in %s', (symbol, name) => {
+    expect(parseSymbolName(symbol)).toEqual({ name, shape: 'method' });
+  });
+
+  it('rejects locals, packages and empty method names', () => {
+    expect(parseSymbolName('impl#[Store]().')).toBeNull();
     expect(parseSymbolName('local 4')).toBeNull();
     expect(parseSymbolName('okhttp3/')).toBeNull();
   });
@@ -237,6 +248,33 @@ describe('multi-input loading (mixed-language repos)', () => {
 });
 
 describe('applyScipOverlay (write-time partition)', () => {
+  it('binds a Rust call to the impl method through SCIP', async () => {
+    const dir = createTempDir();
+    fs.writeFileSync(path.join(dir, 'lib.rs'), `struct Store;
+impl Store {
+    fn put(&self) {}
+}
+fn run(store: &Store) {
+    store.put();
+}
+`);
+    const put = 'rust-analyzer cargo demo 0.1.0 impl#[Store]put().';
+    const scipPath = path.join(dir, 'index.scip');
+    fs.writeFileSync(scipPath, index([
+      document('lib.rs', [occurrence(2, 7, 10, put, 1), occurrence(5, 10, 13, put)]),
+    ]));
+    const cg = await CodeGraph.init(dir, { index: false });
+    cleanups.push(() => { cg.destroy(); fs.rmSync(dir, { recursive: true, force: true }); });
+    await cg.indexAll({ scipIndexPath: scipPath });
+
+    const queries = (cg as unknown as { queries: import('../src/db/queries').QueryBuilder }).queries;
+    const nodes = queries.getNodesByFile('lib.rs');
+    const caller = nodes.find((n) => n.name === 'run')!;
+    const method = nodes.find((n) => n.name === 'put')!;
+    const calls = (await cg.getOutgoingEdges(caller.id)).filter((e) => e.kind === 'calls');
+    expect(calls).toMatchObject([{ target: method.id, provenance: 'scip' }]);
+  });
+
   it('creates compiler-resolved edges attached to existing nodes', async () => {
     const { dir, cg, scipPath } = await indexedProject();
     cleanups.push(() => { cg.destroy(); fs.rmSync(dir, { recursive: true, force: true }); });

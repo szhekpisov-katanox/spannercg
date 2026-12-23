@@ -413,7 +413,7 @@ export function parseSymbolName(symbol: string): { name: string; shape: 'method'
     name = symbol.slice(open + 1, nameEnd - 1);
   } else {
     let start = nameEnd;
-    while (start > 0 && !'/#.` '.includes(symbol[start - 1]!)) start--;
+    while (start > 0 && !'/#.`] '.includes(symbol[start - 1]!)) start--;
     name = symbol.slice(start, nameEnd);
   }
   if (!name) return null;
