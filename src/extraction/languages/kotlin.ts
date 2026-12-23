@@ -76,7 +76,21 @@ function isFunInterfaceNode(node: SyntaxNode): boolean {
   return hasFun && hasInterfaceType;
 }
 
+/**
+ * Blank the `fun` of a `fun interface` declaration, so the grammar (which predates
+ * Kotlin 1.4) parses a plain interface. Same length, so no position moves. The
+ * misparse recovery in `visitNode` stays for spellings this doesn't match, such as
+ * one that follows other code on its line.
+ */
+function blankKotlinFunInterface(source: string): string {
+  return source.replace(
+    /^([ \t]*(?:@[\w.]+(?:\([^()\n]*\))?[ \t]+|(?:public|private|protected|internal|expect|actual)[ \t]+)*)fun(?=[ \t]+interface\b)/gm,
+    '$1   '
+  );
+}
+
 export const kotlinExtractor: LanguageExtractor = {
+  preParse: blankKotlinFunInterface,
   functionTypes: ['function_declaration'],
   classTypes: ['class_declaration'],
   methodTypes: ['function_declaration'], // Methods are functions inside classes

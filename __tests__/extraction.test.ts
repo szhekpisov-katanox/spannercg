@@ -1876,6 +1876,27 @@ fun interface Interceptor {
     expect(ifaceNode?.name).toBe('Interceptor');
   });
 
+  it.each([
+    ['two type parameters', 'fun interface Mapper<A, B> {\n  fun map(input: A): B\n}'],
+    ['an extension method', 'fun interface Mapper<A, B> {\n  fun A.map(): B\n}'],
+    ['variance and bounds', 'fun interface Mapper<in A, out B : Any> {\n  fun map(input: A): B\n}'],
+    ['a modifier', 'internal fun interface Mapper<A, B> {\n  fun map(input: A): B\n}'],
+    ['a supertype', 'fun interface Mapper<A, B> : Base<A, B> {\n  fun map(input: A): B\n}'],
+    ['a suspend method', 'fun interface Mapper<A, B> {\n  suspend fun map(input: A): B\n}'],
+  ])('should extract a generic fun interface and its method: %s', (_label, declaration) => {
+    const result = extractFromSource('mapper.kt', `package demo\n\n${declaration}\n\nfun after() {}\n`);
+
+    const iface = result.nodes.find((n) => n.kind === 'interface');
+    expect(iface?.name).toBe('Mapper');
+    expect(iface?.startLine).toBe(3);
+    expect(iface?.endLine).toBe(5);
+
+    const method = result.nodes.find((n) => n.name === 'map');
+    expect(method?.kind).toBe('method');
+    expect(method?.startLine).toBe(4);
+    expect(result.nodes.some((n) => n.kind === 'function' && n.name === 'after')).toBe(true);
+  });
+
   it('should extract methods from interface with nested fun interface', () => {
     // When an interface contains a nested `fun interface`, tree-sitter misparsed
     // the parent body as ERROR. Methods inside should still be extracted.
