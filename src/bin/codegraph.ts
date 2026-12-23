@@ -1814,8 +1814,10 @@ async function runStatusPortal(
   }
 
   const { collectPortalData } = await import('../portal/collect');
+  const { openConnectionsReader } = await import('../portal/connections');
+  const connections = openConnectionsReader(registryConfig);
   const collect = () =>
-    collectPortalData({ registry: registryConfig, project: registryConfig.gcpProjectId ?? null, nowMs: Date.now() });
+    collectPortalData({ registry: registryConfig, project: registryConfig.gcpProjectId ?? null, nowMs: Date.now(), connections: connections.read });
 
   if (options.dashboard) {
     const { startDashboard } = await import('../portal/dashboard');
@@ -1868,6 +1870,7 @@ async function runStatusPortal(
       } else {
         error(`Could not start the dashboard on port ${port}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      await connections.close();
       process.exitCode = 1;
       return;
     }
@@ -1878,7 +1881,7 @@ async function runStatusPortal(
     await new Promise<void>((resolve) => {
       const stop = () => {
         void handle.close()
-          .then(() => Promise.allSettled([...searchStores.values()].map((st) => st.close())))
+          .then(() => Promise.allSettled([connections, ...searchStores.values()].map((st) => st.close())))
           .finally(resolve);
       };
       process.on('SIGINT', stop);
@@ -1898,6 +1901,7 @@ async function runStatusPortal(
   fs.writeFileSync(outPath, html);
   success(`Wrote a status portal for ${data.repos.length} ${data.repos.length === 1 ? 'repository' : 'repositories'} to ${outPath}`);
   info(`Open it in a browser:  file://${outPath}`);
+  await connections.close();
 }
 
 program
@@ -1915,7 +1919,7 @@ program
     // distinct from the text views below.
     if (options.html !== undefined || options.dashboard) {
       await runStatusPortal(projectPath, options);
-      return;
+      process.exit(); // a links query past its time limit would keep us alive
     }
 
     // ── Default: the shared instance — all repos, one view (maintainer call:

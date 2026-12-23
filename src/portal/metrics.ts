@@ -110,3 +110,8 @@ export function languageCoverage(
 ): Array<{ language: string; verified: boolean }> {
   return languages.map((language) => ({ language, verified: scipLanguages.has(language) }));
 }
+
+/** `katanox/api` → `api`. Other owners stay visible. */
+export function repoLabel(repoId: string): string {
+  return repoId.replace(/^katanox\//, '');
+}

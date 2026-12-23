@@ -46,6 +46,7 @@ import {
   pct,
   tsToMs,
 } from './metrics';
+import type { ConnectionsReader } from './connections';
 import type {
   InstanceSummary,
   JobSummary,
@@ -92,6 +93,8 @@ export interface PortalSources {
   getJobEvents(repoId: string, jobId: string): Promise<RegistryJobEventRow[]>;
   /** Sample a repo's graph DB; `null` when unreachable. */
   sampleGraph(repo: RegistryRepoRow): Promise<GraphSample | null>;
+  /** Cross-repo connections, for the HTML portal only. */
+  connections?: ConnectionsReader;
 }
 
 /** Dirs the scanner always drops — surfaced so "why isn't X indexed" is
@@ -266,7 +269,10 @@ async function buildRepo(row: RegistryRepoRow, src: PortalSources): Promise<Repo
 /** Assemble the whole snapshot from injected reads. Pure of any Spanner client. */
 export async function buildPortalData(src: PortalSources): Promise<PortalData> {
   const rows = await src.listRepos();
-  const repos = await Promise.all(rows.map((r) => buildRepo(r, src)));
+  const [repos, connections] = await Promise.all([
+    Promise.all(rows.map((r) => buildRepo(r, src))),
+    src.connections?.(rows),
+  ]);
 
   const reposByStatus = {
     indexing: 0, healthy: 0, stale: 0, failed: 0, never: 0, wedged: 0,
@@ -297,14 +303,14 @@ export async function buildPortalData(src: PortalSources): Promise<PortalData> {
     reposByStatus,
   };
 
-  return { instance, repos, generatedAtMs: src.nowMs };
+  return { instance, repos, ...(connections !== undefined ? { connections } : {}), generatedAtMs: src.nowMs };
 }
 
 /** Real adapter: open the registry + a graph store per repo, sample each, and
  *  build the snapshot. `nowMs` is injected so the caller stamps a single clock
  *  across the whole snapshot. */
 export async function collectPortalData(
-  cfg: { registry: RegistryConfig; project: string | null; nowMs: number },
+  cfg: { registry: RegistryConfig; project: string | null; nowMs: number; connections?: ConnectionsReader },
 ): Promise<PortalData> {
   const registry = RegistryStore.open(cfg.registry);
   const isOmni = isOmniConfig(cfg.registry) || cfg.registry.backend === 'postgres'; // pg-fork: postgres backend: renders like omni
@@ -323,6 +329,7 @@ export async function collectPortalData(
     listRecentJobs: (repoId) => registry.listRecentJobs(repoId),
     getJobEvents: (repoId, jobId) => registry.getJobEvents(repoId, jobId),
     sampleGraph: pgLimitSampling(cfg.registry.backend, (repo: RegistryRepoRow) => sampleGraphDb(repo, cfg.registry)), // pg-fork: bounded connections on postgres
+    connections: cfg.connections,
   };
   try {
     return await buildPortalData(sources);

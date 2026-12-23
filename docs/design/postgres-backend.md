@@ -61,7 +61,7 @@ Full parity with the Spanner backends: graph store, catalog, setup, index, sync,
 
 ## Hook inventory
 
-There are 45 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
+There are 47 marked lines in `src`, plus 1 in `__tests__/architecture-guards.test.ts`. `grep -rn 'pg-fork:' src | grep -v '/pg-'` must list exactly these:
 
 | File | Lines | What |
 |---|---|---|
@@ -72,6 +72,7 @@ There are 45 marked lines in `src`, plus 1 in `__tests__/architecture-guards.tes
 | `src/db/spanner-preflight.ts` | 3 | import; `authErrorHint` and `classifySpannerError` give Postgres advice (never gcloud/Omni) |
 | `src/bin/codegraph.ts` | 6 | `--backend` option text; new `--url` option; `setup --backend postgres` dispatch; wizard menu entry and its dispatch; `index` bind prompt omits the meaningless `project default` |
 | `src/portal/collect.ts` | 8 | postgres renders like omni (endpoint label, no project) but keeps `backend: 'postgres'` and never gets edition `OMNI` (two functions × three lines); import and use of `pgLimitSampling`, which bounds connections while sampling repos |
+| `src/portal/connections.ts` | 2 | import and use of `pgLimitSampling`, which bounds connections while reading handler lines (a fork file, not an upstream one) |
 | `src/setup/omni.ts` | 1 | switching to omni ignores the saved `postgres://` endpoint |
 | `src/portal/text-status.ts` | 3 | label as omni; the repo card's location line reads `PostgreSQL:`, not `Spanner instance:` |
 | `src/portal/render.ts` | 2 | label as omni; the footer says "served from PostgreSQL" (an HTML comment carries the marker) |
@@ -119,7 +120,7 @@ If upstream changes that test, the expectation goes back to the plan's rule: the
 5. Run the full journey against `postgres:16` (see docs/postgres.md), then `npm test`.
 6. Check that the counts still match:
    ```sh
-   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (45)
+   grep -rn 'pg-fork:' src | grep -v '/pg-' | wc -l     # the inventory total (47)
    git diff --stat upstream/main -- $(git diff --name-only upstream/main -- src | grep -v '/pg-')
    ```
    The diff should be about 150 changed lines or fewer.

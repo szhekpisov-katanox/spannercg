@@ -10,7 +10,8 @@
  * Live status dashboard — a tiny localhost HTTP server that serves the portal
  * and refreshes itself. Four routes:
  *   GET /                → the live HTML page (renderPortal, live mode)
- *   GET /api/state.json  → the raw PortalData snapshot the page polls
+ *   GET /api/state.json  → the raw PortalData snapshot the page polls, plus
+ *                          the `signature` that tells it when to reload
  *   GET /api/search      → code search (?repo=<repoId>&q=<symbol>) via the
  *                          injected `search` runner; JSON CodeSearchResult
  *   GET /api/suggest     → symbol autocomplete (?repo=<repoId>&q=<prefix>)
@@ -27,7 +28,7 @@
 import * as http from 'http';
 import type { PortalData } from './types';
 import type { CallerExpansion, CodeSearchResult, FileView, SuggestItem, SymbolGraph } from './code-search';
-import { renderPortal } from './render';
+import { portalSignature, renderPortal } from './render';
 
 export interface DashboardOptions {
   port: number;
@@ -216,7 +217,7 @@ async function handle(
   try {
     if (url === '/api/state.json') {
       const data = await snapshot();
-      const body = JSON.stringify(data);
+      const body = JSON.stringify({ ...data, signature: portalSignature(data) });
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',

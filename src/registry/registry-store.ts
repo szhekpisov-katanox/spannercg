@@ -155,6 +155,17 @@ export interface SymbolLookup {
   refs: Array<{ repoId: string; filePath: string; symbolNorm: string; edgeKind: string; nodeId: string; occCount: number; firstLine: number | null }>;
 }
 
+/** A gRPC call in one repo joined with a handler of the same method in another. */
+export interface GrpcLinkRow {
+  symbolNorm: string;
+  callerRepoId: string;
+  callerFile: string;
+  callerLine: number | null;
+  handlerRepoId: string;
+  handlerFile: string;
+  handlerNodeId: string;
+}
+
 export const REGISTRY_DEFAULT_DATABASE = 'codegraph-registry';
 
 export function getRegistrySchemaDDL(): string[] {
@@ -675,6 +686,24 @@ export class RegistryStore {
       defs: defs.map((d) => ({ repoId, filePath: d.file_path, symbolNorm: d.symbol_norm, nodeId: d.node_id, kind: d.kind ?? null })),
       refs: refs.map((r) => ({ repoId, filePath: r.file_path, symbolNorm: r.symbol_norm, edgeKind: r.edge_kind, nodeId: r.node_id, occCount: Number(r.occ_count), firstLine: r.first_line === null ? null : Number(r.first_line) })),
     };
+  }
+
+  /** Every gRPC call whose handler is in another repo, instance-wide. No index
+   *  covers `symbol_norm`, so this scans symbol_refs: do not call it per poll. */
+  async listGrpcLinks(): Promise<GrpcLinkRow[]> {
+    const rows = await this.q<{ symbol_norm: string; caller_repo: string; caller_file: string; first_line: number | null; handler_repo: string; handler_file: string; node_id: string }>(
+      `SELECT r.symbol_norm, r.repo_id AS caller_repo, r.file_path AS caller_file, r.first_line,
+              d.repo_id AS handler_repo, d.file_path AS handler_file, d.node_id
+       FROM symbol_refs AS r
+       JOIN symbol_defs@{FORCE_INDEX=defs_by_symbol} AS d ON d.symbol_hash = r.symbol_hash
+       WHERE STARTS_WITH(r.symbol_norm, @prefix) AND r.edge_kind = 'calls' AND r.repo_id <> d.repo_id`,
+      { prefix: GRPC_SYMBOL_PREFIX }
+    );
+    return rows.map((r) => ({
+      symbolNorm: r.symbol_norm,
+      callerRepoId: r.caller_repo, callerFile: r.caller_file, callerLine: r.first_line === null ? null : Number(r.first_line),
+      handlerRepoId: r.handler_repo, handlerFile: r.handler_file, handlerNodeId: r.node_id,
+    }));
   }
 
   /** BatchWrite with subset-only transient retry and `{ table, key }` failure

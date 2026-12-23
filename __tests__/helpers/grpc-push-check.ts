@@ -49,6 +49,37 @@ export async function checkGrpcPush(store: RegistryStore): Promise<void> {
     expect(rows.refs).toEqual(order.refs);
     expect(await store.getGrpcRows('orders', [GO_CALLER])).toEqual({ defs: [], refs: [] });
 
+    // The instance-wide read joins both directions.
+    const createOrderLink = {
+      symbolNorm: grpcSymbol('OrderService', 'CreateOrder'),
+      callerRepoId: 'api', callerFile: GO_CALLER, callerLine: callLine,
+      handlerRepoId: 'orders', handlerFile: KT_HANDLER, handlerNodeId: order.defs[0]!.nodeId,
+    };
+    const links = await store.listGrpcLinks();
+    expect(links).toHaveLength(2);
+    expect(links).toContainEqual(createOrderLink);
+    expect(links).toContainEqual({
+      symbolNorm: grpcSymbol('StockService', 'Reserve'),
+      callerRepoId: 'orders', callerFile: KT_HANDLER, callerLine: reserve.refs[0]!.firstLine,
+      handlerRepoId: 'api', handlerFile: GO_SERVER, handlerNodeId: reserve.defs[0]!.nodeId,
+    });
+
+    // It leaves out a link inside one repo, a call that nothing implements,
+    // and a reference that is not a call.
+    const row = (service: string, edgeKind = 'calls') => {
+      const symbol = grpcSymbol(service, 'Get');
+      return { symbolHash: symbolHash(symbol), symbolNorm: symbol, symbolFull: symbol, edgeKind, nodeId: 'n1', occCount: 1, firstLine: 1, kind: 'method' };
+    };
+    await store.ensureRepo('solo', { graphDatabase: 'cg-solo' });
+    await store.pushFileBundles('solo', [
+      { path: 'a.go', fingerprint: 'f1', defs: [row('Local'), row('ReadOnly')], refs: [row('Local'), row('Nowhere')] },
+    ], [], await store.getExistingSymbolKeys('solo', ['a.go']));
+    await store.ensureRepo('other', { graphDatabase: 'cg-other' });
+    await store.pushFileBundles('other', [
+      { path: 'b.go', fingerprint: 'f2', defs: [], refs: [row('ReadOnly', 'references')] },
+    ], [], await store.getExistingSymbolKeys('other', ['b.go']));
+    expect(await store.listGrpcLinks()).toHaveLength(2);
+
     expect((await push(go, 'api')).filesPushed).toBe(0);
     expect((await push(kt, 'orders')).filesPushed).toBe(0);
 
@@ -57,6 +88,7 @@ export async function checkGrpcPush(store: RegistryStore): Promise<void> {
     expect((await push(go, 'api')).filesPushed).toBeGreaterThan(0);
     const after = await store.lookupSymbol(createOrder);
     expect(after.refs).toEqual([]);
+    expect((await store.listGrpcLinks()).map((l) => l.callerRepoId)).toEqual(['orders']);
     expect(after.defs).toHaveLength(1);
   } finally {
     go.destroy();

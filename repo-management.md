@@ -81,6 +81,7 @@ The output is `SpannerCG status dashboard is live at http://127.0.0.1:7317/`. Op
 The page shows the whole instance and refreshes itself:
 
 - Instance totals: repos, nodes, edges, and files.
+- Connections between repos: which repo calls which over gRPC, with the methods, files, and lines. This covers Go and Kotlin repos indexed with SCIP.
 - A summary row per repo: status, size, languages, indexed commit, and build age.
 - Expandable details per repo, matching `spannercg status --repo`: the graph database and indexed commit, the symbol and relationship breakdowns, the compiler-verified share, and the latest run. A `failed` run shows its error message, and an `indexing` repo's numbers advance as the build runs.
 - A code search box for exploring any repo's code from the browser. For that workflow, see [Search code in the dashboard](using-spannercg.md#search-code-in-the-dashboard).
