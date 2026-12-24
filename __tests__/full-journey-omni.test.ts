@@ -392,9 +392,10 @@ describeOmni('clean-room full journey (Omni): setup → census → index → syn
       expect(outageText).toMatch(/docker ps|Docker container/i);
 
       // 5a-ii. Warm default-5s-TTL ToolHandler/RepoRouter (skips listRepos, hits SpannerStore.q / withOmniHealthWatch -> HybridSource) fails fast (< 6s) (R2-3):
+      // Two names, so explore takes its general path, whose search always reads the store. The warm handle can answer `refundCard` alone from memory.
       const t0WarmExplore = Date.now();
       const warmExploreOutage = await defaultTtlToolHandler!.execute('spannercg_explore', {
-        query: 'refundCard',
+        query: 'refundCard chargeCard',
         repo: REPO_ID,
       });
       const elapsedWarmExploreMs = Date.now() - t0WarmExplore;

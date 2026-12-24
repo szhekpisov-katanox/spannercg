@@ -529,6 +529,12 @@ export class BatchingStore implements GraphStore {
   // --- everything else delegates ------------------------------------------
 
   getNodesByFile(...a: Parameters<GraphStore['getNodesByFile']>) { return this.inner.getNodesByFile(...a); }
+  /** Nodes of many files in one query (see SpannerStore.getNodesByFilePaths). */
+  async getNodesByFilePaths(paths: string[]): Promise<Node[]> {
+    const inner = this.inner as unknown as { getNodesByFilePaths?: (p: string[]) => Promise<Node[]> };
+    if (typeof inner.getNodesByFilePaths === 'function') return inner.getNodesByFilePaths.call(this.inner, paths);
+    return (await Promise.all(paths.map((p) => this.inner.getNodesByFile(p)))).flat();
+  }
   getNodesByKind(...a: Parameters<GraphStore['getNodesByKind']>) { return this.inner.getNodesByKind(...a); }
 
   // --- name-lookup batching: symbol resolution issues one lookup PER TOKEN

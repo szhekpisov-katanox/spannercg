@@ -31,6 +31,7 @@ import {
   TaskContext,
   BuildContextOptions,
   FindRelevantContextOptions,
+  UnresolvedReference,
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
@@ -1666,6 +1667,44 @@ export class CodeGraph {
    */
   async getNodesInFile(filePath: string): Promise<Node[]> {
     return this.store.getNodesByFile(filePath);
+  }
+
+  /**
+   * The references whose last name segment is `name` that the resolver could not
+   * tie to any definition (`x.update()` on a receiver it could not type), at most
+   * `limit`, plus how many there are. Null on a remote index, which has no index
+   * on the name: the lookup would read the whole table.
+   */
+  async getUnlinkedReferencesNamed(name: string, limit: number): Promise<{ refs: UnresolvedReference[]; total: number } | null> {
+    return this.attachMode ? null : this.queries.getFailedReferences({ tail: name }, limit);
+  }
+
+  /** As {@link getUnlinkedReferencesNamed}, for references written exactly as one of `names` (`binding.Query`). */
+  async getUnlinkedReferencesWritten(names: readonly string[], limit: number): Promise<UnresolvedReference[] | null> {
+    return this.attachMode ? null : this.queries.getFailedReferences({ names }, limit).refs;
+  }
+
+  /** As {@link getUnlinkedReferencesNamed}, for the imports of `name` that were not resolved. */
+  async getUnlinkedImportsNamed(name: string, limit: number): Promise<UnresolvedReference[] | null> {
+    return this.attachMode ? null : this.queries.getFailedReferences({ tail: name }, limit, true).refs;
+  }
+
+  /**
+   * Nodes of MANY files, grouped by file (batched `getNodesInFile`). One round
+   * trip on a network backend; on a local one, a prepared statement per file.
+   */
+  async getNodesInFilesBatched(filePaths: readonly string[]): Promise<Map<string, Node[]>> {
+    const paths = [...new Set(filePaths)];
+    const grouped = new Map<string, Node[]>(paths.map((p) => [p, []]));
+    if (paths.length === 0) return grouped;
+    const store = this.store as unknown as { getNodesByFilePaths?: (p: string[]) => Promise<Node[]> };
+    const nodes = typeof store.getNodesByFilePaths === 'function'
+      ? await store.getNodesByFilePaths(paths)
+      : (await Promise.all(paths.map((p) => this.store.getNodesByFile(p)))).flat();
+    // The stores order these differently; callers need one order.
+    nodes.sort((a, b) => a.startLine - b.startLine || (a.id < b.id ? -1 : 1));
+    for (const n of nodes) grouped.get(n.filePath)?.push(n);
+    return grouped;
   }
 
   /**

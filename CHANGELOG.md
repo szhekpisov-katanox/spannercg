@@ -19,6 +19,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The dashboard (`spannercg status --dashboard` and `--html`) now shows which repo calls which over gRPC. Each pair of repos expands to its methods, with the file and line of the call and of the handler. An open page also picks up the new links after every push. `GET /api/state.json` gains `connections` and `signature`.
 
+- `spannercg_explore` now gives a short answer to a question about one symbol, such as "who calls X", "what implements Y" or "how does Z work": the definition, then every indexed place that depends on it, with its line. It used to return the same broad survey as any other question, up to 24,000 characters; the new answer is sized to the symbol. It applies when the name has one to three definitions. Questions that name several symbols get the same answer as before. Set `SPANNERCG_EXPLORE_ONE_SYMBOL=0` to turn it off. Adapted from CodeGraph.
+
 ### Fixes
 
 - Security: sensitive folders (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config` and system folders such as `/etc`) are now refused by the folder a path really names, not only by how it is spelled, and the MCP server no longer uses one as a session's default project. A project kept inside `~/.config` can therefore no longer be a session's default project. Adapted from CodeGraph 1.6.3.

@@ -48,6 +48,8 @@ import { clamp, sensitiveDirectoryRefusal, validateProjectPath, isConfigLeafNode
 import { isGeneratedFile } from '../extraction/generated-detection';
 import { scanDynamicDispatch } from './dynamic-boundaries';
 import { createSourceProvider, type SourceProvider } from './source-provider';
+import { collectReferenceSites, type LineReader } from '../graph/symbol-references';
+import { oneSymbolDefinitions, parseOneSymbolQuery, renderOneSymbolAnswer } from './explore-one-symbol';
 import { RepoRouter, RegistryUnavailableError, type RepoInfo } from './repo-router';
 import { renderGrpcSection, type GrpcSide } from './grpc-section';
 import { AttachResolutionError, resolveRegistryTarget } from '../db/attach-resolver';
@@ -3104,6 +3106,66 @@ export class ToolHandler {
   }
 
   /**
+   * spannercg_explore for a query that names one symbol (see
+   * `explore-one-symbol.ts`). Null hands the query to the general path: it names
+   * no single symbol, the name has no definition or too many, a definition's file
+   * changed since it was indexed (the general path owns those), or it is a config
+   * key, whose line holds its value (#383). `SPANNERCG_EXPLORE_ONE_SYMBOL=0` turns
+   * it off, for A/B runs.
+   */
+  private async tryOneSymbolAnswer(cg: CodeGraph, src: SourceProvider, query: string): Promise<ToolResult | null> {
+    if (process.env.SPANNERCG_EXPLORE_ONE_SYMBOL === '0') return null;
+    const asked = parseOneSymbolQuery(query);
+    if (!asked) return null;
+    const defs = await oneSymbolDefinitions(cg, asked);
+    if (!defs || defs.some(isConfigLeafNode)) return null;
+
+    const split = new Map<string, readonly string[]>();
+    const reader: LineReader = {
+      warm: async (filePaths) => {
+        await Promise.all([cg.prefetchFiles(filePaths), src.prefetch([...filePaths])]);
+      },
+      lines: async (filePath) => {
+        const held = split.get(filePath);
+        if (held) return held;
+        // A config file's line can hold a secret, and a changed file's indexed
+        // line numbers can point at other code.
+        const { text, rangesTrustworthy } = await src.resolve(filePath);
+        if (text === null || !rangesTrustworthy) return null;
+        if (CONFIG_LEAF_LANGUAGES.has((await cg.getFile(filePath))?.language ?? '')) return null;
+        const lines = text.split(/\r?\n/);
+        split.set(filePath, lines);
+        return lines;
+      },
+    };
+
+    for (const def of defs) {
+      if (await this.isFileStaleOnDisk(src, def.filePath) && !(await reader.lines(def.filePath))) return null;
+    }
+
+    const [found, blastRadius, budget] = await Promise.all([
+      collectReferenceSites(cg, defs, reader),
+      this.buildBlastRadiusSection(cg, { nodes: new Map(defs.map((d) => [d.id, d])), edges: [], roots: defs.map((d) => d.id) }),
+      cg.getStats().then((s) => getExploreOutputBudget(s.fileCount), () => getExploreOutputBudget(Infinity)),
+    ]);
+    if (!found) return null;
+
+    const grpc = await this.grpcSection(cg, found.flatMap((refs) => [refs.def, ...refs.members]), ['callers', 'implementations']);
+    const text = await renderOneSymbolAnswer({
+      cg,
+      maxChars: budget.maxOutputChars - grpc.length,
+      // A definition is the answer, so it may take half the tier's ceiling,
+      // never less than the per-file cap the general path gives a file.
+      bodyChars: Math.max(budget.maxCharsPerFile, Math.floor(budget.maxOutputChars / 2)),
+      lineNumbers: exploreLineNumbersEnabled(),
+      reader,
+      synthNote: (edge) => this.synthEdgeNote(edge)?.compact ?? null,
+      blastRadius,
+    }, asked.name, found);
+    return this.textResult(text + grpc);
+  }
+
+  /**
    * Handle spannercg_explore — deep exploration in a single call
    *
    * Strategy: find relevant symbols via graph traversal, group by file,
@@ -3127,6 +3189,11 @@ export class ToolHandler {
     // it, so bodies come from local disk when checked out and from stored
     // as-built content otherwise, with per-call memoisation.
     const src = createSourceProvider(cg);
+
+    // A query that names one symbol gets its definition and every indexed use,
+    // sized to the symbol. Anything else continues below unchanged.
+    const oneSymbol = await this.tryOneSymbolAnswer(cg, src, query);
+    if (oneSymbol) return oneSymbol;
 
     // Stage overlap (remote serving): the flow builder takes ONLY the query —
     // it does not read the subgraph — and stats feed only the output budget.
