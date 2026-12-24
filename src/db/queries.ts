@@ -2437,6 +2437,41 @@ export class QueryBuilder {
   }
 
   /**
+   * References no completed pass could tie to a definition, by their last name
+   * segment (`tail`) or written exactly as one of `names`, at most
+   * `limit` in file and line order, plus how many there are. Files that carry
+   * compiler (SCIP) data are left out: there the compiler has already said what
+   * each name means. `imports` asks for failed imports, which are otherwise left
+   * out. Adapted from CodeGraph's `getFailedReferencesByTail`.
+   */
+  getFailedReferences(by: { tail: string } | { names: readonly string[] }, limit: number, imports = false): { refs: UnresolvedReference[]; total: number } {
+    const values = 'tail' in by ? [by.tail] : [...new Set(by.names)];
+    if (values.length === 0) return { refs: [], total: 0 };
+    const column = 'tail' in by ? 'name_tail' : 'reference_name';
+    const from = `FROM unresolved_refs u
+      WHERE u.status = 'failed' AND u.${column} IN (${values.map(() => '?').join(',')}) AND u.reference_kind ${imports ? '=' : '<>'} 'imports'
+        AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = u.file_path AND f.scip_doc_hash <> '')`;
+    const { total } = this.db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...values) as { total: number };
+    if (total === 0) return { refs: [], total };
+    const rows = this.db
+      .prepare(`SELECT u.* ${from} ORDER BY u.file_path, u.line, u.col LIMIT ?`)
+      .all(...values, limit) as UnresolvedRefRow[];
+    return {
+      total,
+      refs: rows.map((row) => ({
+        fromNodeId: row.from_node_id,
+        referenceName: row.reference_name,
+        referenceKind: row.reference_kind as EdgeKind,
+        line: row.line,
+        column: row.col,
+        filePath: row.file_path,
+        language: row.language as Language,
+        rowId: row.id,
+      })),
+    };
+  }
+
+  /**
    * Get all unresolved references
    */
   getUnresolvedReferences(): UnresolvedReference[] {
