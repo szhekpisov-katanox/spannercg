@@ -21,6 +21,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Security: self-contained bundles now ship Node.js 24.24.0 instead of 24.16.0, which picks up Node's security releases since then, and `scripts/build-bundle.sh` checks the Node.js download against the SHA-256 nodejs.org publishes before unpacking it.
+
 - Renamed `--ephemeral` to `--no-local-state` on `spannercg index` and `spannercg sync` to clarify that the Spanner graph is persisted while only the temporary local scratch workspace is discarded (and no `.spannercg/` directory is created in the repo). `--ephemeral` remains supported as a hidden deprecated alias. `spannercg index --no-local-state` now also fails fast when no Spanner backend is configured instead of indexing into scratch and discarding the result, and the unused `SpannerBackendConfig.writerMode` field has been removed.
 
 - Fixed the SCIP downgrade guard on `spannercg sync`: publishing now tracks whether *this* run actually applied `--scip` (instead of checking stale local `scip_doc_hash` rows, and without vouching on lock-skipped runs or after another local writer re-extracts files), rejects missing, empty, unreadable, or 0-byte `--scip` inputs up front, fails fast before hydrating on `sync --ephemeral`, exits with code `1` on refusal across persistent and `--ephemeral` syncs, honors `--no-scip-guard` as a one-run override (including on `--ephemeral` and `artifact_policy='required'` repos), invalidates the cached `scip_corpus_hash` marker-first on any sync or re-index that re-extracts files so retrying with the same artifact re-applies the overlay, and purges stale resolver edges when re-verifying degraded files.
