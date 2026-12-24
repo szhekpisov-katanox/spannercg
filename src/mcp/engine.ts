@@ -21,7 +21,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import type CodeGraph from '../index';
-import { findNearestCodeGraphRoot, isInitialized } from '../directory';
+import { isInitialized, resolveServableRoot } from '../directory';
 import { watchDisabledReason } from '../sync';
 import { ToolHandler } from './tools';
 import { QueryPool, resolvePoolSize } from './query-pool';
@@ -79,6 +79,9 @@ export class MCPEngine {
   private queryPool: QueryPool | null = null;
   private configChecked = false;
   private configMtimeMs: number | null = null;
+  // The default-root refusal last written to stderr, so the retry on every
+  // tool call doesn't repeat it.
+  private loggedRootRefusal: string | null = null;
 
   constructor(opts: MCPEngineOptions = {}) {
     this.opts = { watch: opts.watch ?? true, queryPool: opts.queryPool ?? false };
@@ -201,7 +204,8 @@ export class MCPEngine {
     if (this.closed) return;
     if (this.toolHandler.hasDefaultCodeGraph()) return;
     this.toolHandler.setDefaultProjectHint(searchFrom);
-    const resolvedRoot = findNearestCodeGraphRoot(searchFrom);
+    const { root: resolvedRoot, refusal } = resolveServableRoot(searchFrom);
+    if (refusal) this.noteRootRefusal(refusal);
     if (!resolvedRoot) return;
     try {
       // Close any previously failed instance to avoid leaking resources.
@@ -282,12 +286,21 @@ export class MCPEngine {
     }
   }
 
+  /** Tell the agent and the log why a sensitive folder isn't the default project. */
+  private noteRootRefusal(refusal: string): void {
+    this.toolHandler.setDefaultOpenFailure(refusal);
+    if (refusal === this.loggedRootRefusal) return;
+    this.loggedRootRefusal = refusal;
+    process.stderr.write(`[SpannerCG MCP] ${refusal}; continuing with no default project.\n`);
+  }
+
   private async doInitialize(searchFrom: string): Promise<void> {
     this.toolHandler.setDefaultProjectHint(searchFrom);
 
-    const resolvedRoot = findNearestCodeGraphRoot(searchFrom);
+    const { root: resolvedRoot, refusal } = resolveServableRoot(searchFrom);
+    if (refusal) this.noteRootRefusal(refusal);
     if (!resolvedRoot) {
-      // No .spannercg/ above searchFrom. Sessions may still discover one later via roots/list
+      // No usable .spannercg/ above searchFrom. Sessions may still discover one later via roots/list
       this.projectPath = searchFrom;
       // Instance mode (CUJ-C / task #62): there's no local checkout, but this
       // machine's config (`spannercg setup`) or env may name a shared instance.

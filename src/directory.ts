@@ -17,6 +17,7 @@ import * as os from 'os';
 import * as path from 'path';
 // Import-light (fs + the machine config reader) — safe in this low-level module.
 import { hasAttachIdentity } from './db/attach-resolver';
+import { sensitiveDirectoryRefusal } from './utils';
 
 /** The default per-project data directory name. */
 const DEFAULT_SPANNERCG_DIR = '.spannercg';
@@ -231,6 +232,20 @@ export function findNearestCodeGraphRoot(startPath: string): string | null {
   }
 
   return null;
+}
+
+/**
+ * {@link findNearestCodeGraphRoot} for an MCP server's default project, which
+ * gets the sensitive-folder refusal a tool call's `projectPath` gets: on the
+ * path searched from when it exists, and on the root the search lands on. A
+ * refused root comes back as null, with the reason in `refusal`.
+ */
+export function resolveServableRoot(searchFrom: string): { root: string | null; refusal: string | null } {
+  const root = findNearestCodeGraphRoot(searchFrom);
+  if (!root) return { root: null, refusal: null };
+  const refusal =
+    (fs.existsSync(searchFrom) ? sensitiveDirectoryRefusal(searchFrom) : null) ?? sensitiveDirectoryRefusal(root);
+  return refusal ? { root: null, refusal } : { root, refusal: null };
 }
 
 /**

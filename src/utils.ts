@@ -38,6 +38,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 // ============================================================
@@ -53,6 +54,12 @@ const SENSITIVE_PATHS = new Set([
   '/root', '/boot', '/lib', '/lib64', '/opt',
   'c:\\', 'c:\\windows', 'c:\\windows\\system32',
 ]);
+
+/**
+ * Credential and config folders in the home directory. Unlike the system set,
+ * everything under them is refused too.
+ */
+const SENSITIVE_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.config'];
 
 /**
  * Config "languages" whose nodes are pure key/value DATA lifted from a config
@@ -154,6 +161,86 @@ export function validatePathWithinRoot(
 }
 
 /**
+ * A path in the form the sensitive-folder check compares: lower-cased where the
+ * file system ignores case by default (NTFS, APFS), so `~/.SSH` is `~/.ssh`.
+ */
+function foldPathCase(p: string): string {
+  return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p;
+}
+
+/**
+ * The plain spelling of a Win32 namespace path: `\\?\C:\x` and `\\.\C:\x` are
+ * `C:\x`, and `\\?\UNC\host\share` is `\\host\share`. `path.resolve` keeps the
+ * prefix, so a string comparison would never see the folder behind it.
+ */
+function stripWin32NamespacePrefix(p: string): string {
+  if (process.platform !== 'win32') return p;
+  const prefix = /^[\\/]{2}[?.][\\/](UNC[\\/])?/i.exec(p);
+  if (!prefix) return p;
+  const rest = p.slice(prefix[0].length);
+  if (prefix[1]) return `\\\\${rest}`;
+  return /^[a-z]:[\\/]/i.test(rest) ? rest : p;
+}
+
+/**
+ * The folder a path really names: links followed, with the case stored on disk.
+ * Null when it can't be resolved, most often because it doesn't exist.
+ */
+function nativeRealPath(p: string): string | null {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why `dirPath` is, or is inside, a folder SpannerCG never uses as a project,
+ * or null. The path is checked both as spelled and as the folder it really
+ * names, so a link to `~/.ssh` or a case variant of it is refused like the
+ * folder itself. The path doesn't have to exist.
+ */
+export function sensitiveDirectoryRefusal(dirPath: string): string | null {
+  const lexical = path.resolve(stripWin32NamespacePrefix(dirPath));
+  const real = nativeRealPath(lexical);
+  const candidates = real && real !== lexical ? [lexical, real] : [lexical];
+  const named = (candidate: string): string =>
+    candidate === lexical ? lexical : `${lexical} (resolves to ${candidate})`;
+
+  // System directories: exact match, also by their own real path — macOS keeps
+  // `/etc`, `/tmp` and `/var` under `/private`. Only this platform's entries
+  // are resolved: on Windows `/` is the root of the current drive.
+  const systemPaths = new Set<string>();
+  for (const entry of SENSITIVE_PATHS) {
+    systemPaths.add(foldPathCase(entry));
+    const isNative = process.platform === 'win32' ? /^[a-z]:/.test(entry) : entry.startsWith('/');
+    const realEntry = isNative ? nativeRealPath(entry) : null;
+    if (realEntry) systemPaths.add(foldPathCase(realEntry));
+  }
+  for (const candidate of candidates) {
+    if (systemPaths.has(foldPathCase(candidate))) {
+      return `Refusing to operate on sensitive system directory: ${named(candidate)}`;
+    }
+  }
+
+  // Home folders: as spelled, under the home's real path (a linked home), and
+  // by their own real path (a `~/.ssh` linked into a dotfiles checkout).
+  const home = os.homedir();
+  const realHome = nativeRealPath(home) ?? home;
+  for (const dir of SENSITIVE_HOME_DIRS) {
+    const spelled = path.join(home, dir);
+    const trees = [spelled, path.join(realHome, dir), nativeRealPath(spelled) ?? spelled];
+    for (const candidate of candidates) {
+      if (trees.some((tree) => isWithinDir(foldPathCase(candidate), foldPathCase(tree)))) {
+        return `Refusing to operate on sensitive directory: ${named(candidate)}`;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
  * Validate that a path is a safe project root directory.
  *
  * Rejects sensitive system directories and ensures the path is
@@ -164,24 +251,11 @@ export function validatePathWithinRoot(
  * @returns An error message if invalid, or null if valid
  */
 export function validateProjectPath(dirPath: string): string | null {
-  const resolved = path.resolve(dirPath);
-
-  // Block sensitive system directories
-  if (SENSITIVE_PATHS.has(resolved) || SENSITIVE_PATHS.has(resolved.toLowerCase())) {
-    return `Refusing to operate on sensitive system directory: ${resolved}`;
-  }
-
-  // Also block common sensitive home subdirectories
-  const homeDir = require('os').homedir();
-  const sensitiveHomeDirs = ['.ssh', '.gnupg', '.aws', '.config'];
-  for (const dir of sensitiveHomeDirs) {
-    const sensitivePath = path.join(homeDir, dir);
-    if (resolved === sensitivePath || resolved.startsWith(sensitivePath + path.sep)) {
-      return `Refusing to operate on sensitive directory: ${resolved}`;
-    }
-  }
+  const refusal = sensitiveDirectoryRefusal(dirPath);
+  if (refusal) return refusal;
 
   // Verify it's a real directory
+  const resolved = path.resolve(dirPath);
   try {
     const stats = fs.statSync(resolved);
     if (!stats.isDirectory()) {

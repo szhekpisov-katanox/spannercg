@@ -26,7 +26,7 @@ import { MCPEngine } from './engine';
 import { tools } from './tools';
 import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_NO_ROOT_INDEX } from './server-instructions';
 import { CodeGraphPackageVersion } from './version';
-import { findNearestCodeGraphRoot } from '../directory';
+import { resolveServableRoot } from '../directory';
 import { resolveRegistryCoords } from '../db/attach-resolver';
 import { formatSpannerBackendLabel } from '../db/connection-profile';
 import { getUpdateNotice } from '../upgrade/update-check';
@@ -242,7 +242,7 @@ export class MCPSession {
     // surfaced the tools after a mid-session `spannercg init`. When no explicit
     // path is known yet (roots/list dance pending), cwd is the best predictor of
     // where the default project will resolve.
-    const indexed = findNearestCodeGraphRoot(explicitPath ?? process.cwd()) !== null;
+    const indexed = resolveServableRoot(explicitPath ?? process.cwd()).root !== null;
 
     // Cross-repo awareness (E3 / task #54, ★ served-repo list): if the engine's
     // router is already warm (daemon reuse), name the served repos; else, if

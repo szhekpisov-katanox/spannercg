@@ -44,7 +44,7 @@ import type { PendingFile } from '../sync';
 import type { Node, Edge, SearchResult, Subgraph, NodeKind } from '../types';
 import { isTestFile, normalizeNameToken } from '../search/query-utils';
 import { existsSync } from 'fs';
-import { clamp, validateProjectPath, isConfigLeafNode, CONFIG_LEAF_LANGUAGES } from '../utils';
+import { clamp, sensitiveDirectoryRefusal, validateProjectPath, isConfigLeafNode, CONFIG_LEAF_LANGUAGES } from '../utils';
 import { isGeneratedFile } from '../extraction/generated-detection';
 import { scanDynamicDispatch } from './dynamic-boundaries';
 import { createSourceProvider, type SourceProvider } from './source-provider';
@@ -1221,6 +1221,14 @@ export class ToolHandler {
         "for that codebase instead, and don't call spannercg for it again this session. " +
         "Indexing is the user's decision — they can run 'spannercg index' in that project to enable it."
       );
+    }
+
+    // The root the walk landed on gets the same refusal: a path that doesn't
+    // exist skips the check above, so `~/.config/no-such-dir` would otherwise
+    // walk up into an index of `~/.config`.
+    const rootRefusal = sensitiveDirectoryRefusal(resolvedRoot);
+    if (rootRefusal) {
+      throw new PathRefusalError(rootRefusal);
     }
 
     // If the path resolves to the default project, reuse the already-open
