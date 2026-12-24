@@ -21,6 +21,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Security: sensitive folders (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config` and system folders such as `/etc`) are now refused by the folder a path really names, not only by how it is spelled, and the MCP server no longer uses one as a session's default project. A project kept inside `~/.config` can therefore no longer be a session's default project. Adapted from CodeGraph 1.6.3.
+
 - Security: self-contained bundles now ship Node.js 24.24.0 instead of 24.16.0, which picks up Node's security releases since then, and `scripts/build-bundle.sh` checks the Node.js download against the SHA-256 nodejs.org publishes before unpacking it.
 
 - Renamed `--ephemeral` to `--no-local-state` on `spannercg index` and `spannercg sync` to clarify that the Spanner graph is persisted while only the temporary local scratch workspace is discarded (and no `.spannercg/` directory is created in the repo). `--ephemeral` remains supported as a hidden deprecated alias. `spannercg index --no-local-state` now also fails fast when no Spanner backend is configured instead of indexing into scratch and discarding the result, and the unused `SpannerBackendConfig.writerMode` field has been removed.

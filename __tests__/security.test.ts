@@ -20,9 +20,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { once } from 'events';
+import { spawn } from 'child_process';
 import { FileLock, validateProjectPath, validatePathWithinRoot } from '../src/utils';
 import CodeGraph from '../src/index';
-import { ToolHandler, tools } from '../src/mcp/tools';
+import { ToolHandler, tools, __setLoadCodeGraphForTests } from '../src/mcp/tools';
+import { getDaemonRuntimeDir } from '../src/mcp/daemon-paths';
 import { scanDirectory, isSourceFile } from '../src/extraction';
 import { DatabaseConnection, getDatabasePath } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
@@ -334,6 +337,280 @@ describe('validateProjectPath — sensitive directory blocking', () => {
       expect(validateProjectPath('C:\\WINDOWS\\System32')).toMatch(/sensitive system directory/i);
     }
   );
+});
+
+/**
+ * A temp folder holding a private home with its own `.ssh` and `.config`, plus
+ * an ordinary project. `os.homedir()` reads HOME (USERPROFILE on Windows), so
+ * the real home folder is never touched. Links are removed before the tree, so
+ * the cleanup can never walk into a link's target.
+ */
+function sensitiveFixture() {
+  const state = { tmp: '', home: '', project: '', elsewhere: '' };
+  let links: string[] = [];
+  let saved: { HOME?: string; USERPROFILE?: string } = {};
+  const setHome = (home: string): void => {
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+  };
+  beforeEach(() => {
+    state.tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sensitive-')));
+    state.home = path.join(state.tmp, 'home');
+    state.project = path.join(state.tmp, 'project');
+    state.elsewhere = path.join(state.tmp, 'elsewhere');
+    fs.mkdirSync(path.join(state.home, '.ssh'), { recursive: true });
+    fs.mkdirSync(path.join(state.home, '.config', 'tool'), { recursive: true });
+    fs.mkdirSync(state.project);
+    fs.mkdirSync(state.elsewhere);
+    links = [];
+    saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    setHome(state.home);
+  });
+  afterEach(() => {
+    for (const key of ['HOME', 'USERPROFILE'] as const) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    for (const link of links.reverse()) fs.unlinkSync(link);
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  });
+  // A junction on Windows needs no privilege; elsewhere it is a symlink.
+  const link = (target: string, at: string): string => {
+    fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
+    links.push(at);
+    return at;
+  };
+  return { state, link, setHome };
+}
+
+/** Index `dir`, which gets one function whose body holds `token`. */
+async function indexWithToken(dir: string, name: string, token: string): Promise<void> {
+  fs.writeFileSync(path.join(dir, `${name}.ts`), `export function ${name}(): string { return '${token}'; }\n`);
+  const cg = CodeGraph.initSync(dir);
+  await cg.indexAll();
+  cg.close();
+}
+
+describe('validateProjectPath — the folder a path really names', () => {
+  const { state, link, setHome } = sensitiveFixture();
+
+  it('refuses a link to a sensitive home folder, and the folders under it', () => {
+    const ssh = link(path.join(state.home, '.ssh'), path.join(state.elsewhere, 'ssh'));
+    const config = link(path.join(state.home, '.config'), path.join(state.elsewhere, 'config'));
+
+    expect(validateProjectPath(ssh)).toMatch(/sensitive directory/i);
+    expect(validateProjectPath(config)).toMatch(/sensitive directory/i);
+    expect(validateProjectPath(path.join(config, 'tool'))).toMatch(/sensitive directory/i);
+    // The refusal names the folder the link leads to.
+    expect(validateProjectPath(ssh)).toContain(path.join(state.home, '.ssh'));
+  });
+
+  it('allows a link to an ordinary folder', () => {
+    expect(validateProjectPath(link(state.project, path.join(state.elsewhere, 'project')))).toBeNull();
+  });
+
+  it('refuses a sensitive home folder that is itself a link', () => {
+    // ~/.ssh kept in a dotfiles checkout and linked into the home.
+    const dotfiles = path.join(state.tmp, 'dotfiles', 'ssh');
+    fs.mkdirSync(dotfiles, { recursive: true });
+    fs.rmdirSync(path.join(state.home, '.ssh'));
+    link(dotfiles, path.join(state.home, '.ssh'));
+
+    expect(validateProjectPath(dotfiles)).toMatch(/sensitive directory/i);
+  });
+
+  it("refuses a linked home's sensitive folders by their real path", () => {
+    const realHome = path.join(state.tmp, 'real-home');
+    fs.mkdirSync(path.join(realHome, '.aws'), { recursive: true });
+    setHome(link(realHome, path.join(state.tmp, 'linked-home')));
+
+    expect(validateProjectPath(path.join(realHome, '.aws'))).toMatch(/sensitive directory/i);
+  });
+
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'refuses a case variant of a sensitive home folder (case-insensitive file systems)',
+    () => {
+      expect(validateProjectPath(path.join(state.home, '.SSH'))).toMatch(/sensitive directory/i);
+      expect(validateProjectPath(path.join(state.home, '.Config', 'tool'))).toMatch(/sensitive directory/i);
+    }
+  );
+
+  it.runIf(process.platform === 'win32')('refuses \\\\?\\ and \\\\.\\ spellings of a sensitive folder', () => {
+    expect(validateProjectPath(`\\\\?\\${path.join(state.home, '.ssh')}`)).toMatch(/sensitive directory/i);
+    expect(validateProjectPath(`\\\\.\\${path.join(state.home, '.config')}`)).toMatch(/sensitive directory/i);
+    expect(validateProjectPath('\\\\?\\C:\\Windows')).toMatch(/sensitive system directory/i);
+    expect(validateProjectPath(`\\\\?\\${state.project}`)).toBeNull();
+  });
+
+  // On macOS `/etc` is itself a link to `/private/etc`, so this also checks that
+  // the system folders are compared by their own real paths.
+  it.runIf(process.platform !== 'win32')('refuses a link to a system folder', () => {
+    expect(validateProjectPath(link('/etc', path.join(state.elsewhere, 'etc')))).toMatch(/sensitive system directory/i);
+  });
+
+  it.runIf(process.platform === 'darwin')('refuses /private/etc, the folder /etc names on macOS', () => {
+    expect(validateProjectPath('/private/etc')).toMatch(/sensitive system directory/i);
+  });
+});
+
+describe('MCP projectPath into a sensitive folder', () => {
+  const { state, link } = sensitiveFixture();
+  const TOKEN = 'FAKE-TOKEN-PROJECT-PATH';
+  let handler: ToolHandler;
+
+  beforeEach(async () => {
+    await indexWithToken(path.join(state.home, '.config'), 'readToken', TOKEN);
+    // Without the seam an unrefused path fails to load the engine here instead
+    // of opening the folder's index, which would hide a leak.
+    __setLoadCodeGraphForTests(CodeGraph);
+    handler = new ToolHandler(null);
+  });
+
+  afterEach(() => {
+    handler.closeAll();
+    __setLoadCodeGraphForTests(null);
+  });
+
+  it('refuses a link to the folder, and a missing folder under it', async () => {
+    const config = path.join(state.home, '.config');
+    const viaLink = link(config, path.join(state.elsewhere, 'config'));
+    // A path that doesn't exist skips the up-front check and walks up to the
+    // folder's own index, so the root the walk lands on is checked too.
+    for (const projectPath of [viaLink, path.join(config, 'no-such-dir'), path.join(viaLink, 'no-such-dir')]) {
+      const result = await handler.execute('spannercg_node', { symbol: 'readToken', includeCode: true, projectPath });
+      const text = result.content.map((c) => c.text).join('\n');
+      expect(text, projectPath).not.toContain(TOKEN);
+      expect(text, projectPath).toMatch(/sensitive directory/i);
+      expect(result.isError, projectPath).toBe(true);
+    }
+  });
+});
+
+// The default project comes from the client (rootUri, workspaceFolders or
+// roots/list), the launch cwd, or --path. It gets the refusal an agent's
+// projectPath gets, and the session then runs with no default project.
+describe('MCP default project in a sensitive folder', () => {
+  const { state, link } = sensitiveFixture();
+  // The BUILT engine: under vitest the src engine can't lazily load the
+  // CodeGraph chain, so it would open no project at all and pass these tests
+  // with the guard missing.
+  const DIST = path.resolve(__dirname, '../dist');
+  const { MCPEngine } = require(path.join(DIST, 'mcp', 'engine.js')) as typeof import('../src/mcp/engine');
+  // The registry lookup is cached for a while; this is the built copy's cache.
+  const { clearAttachCaches } = require(path.join(DIST, 'db', 'attach-resolver.js')) as typeof import('../src/db/attach-resolver');
+  const TOKEN = 'FAKE-TOKEN-DEFAULT-ROOT';
+  const ROUTER_ENV = ['SPANNERCG_SPANNER_BACKEND', 'SPANNERCG_SPANNER_ENDPOINT', 'SPANNERCG_REGISTRY_DATABASE'];
+  const savedEnv: Record<string, string | undefined> = {};
+  let engines: InstanceType<typeof MCPEngine>[] = [];
+  let config: string;
+
+  const open = async (searchFrom: string) => {
+    const engine = new MCPEngine({ watch: false });
+    engines.push(engine);
+    await engine.ensureInitialized(searchFrom);
+    await engine.retryInitialize(searchFrom); // what each tool call retries
+    return engine;
+  };
+  const node = async (engine: InstanceType<typeof MCPEngine>, symbol: string) => {
+    const result = await engine.getToolHandler().execute('spannercg_node', { symbol, includeCode: true });
+    return { isError: result.isError, text: result.content.map((c) => c.text).join('\n') };
+  };
+
+  beforeEach(async () => {
+    for (const key of ROUTER_ENV) savedEnv[key] = process.env[key];
+    engines = [];
+    config = path.join(state.home, '.config');
+    await indexWithToken(config, 'readToken', TOKEN);
+    await indexWithToken(state.project, 'serveApp', 'ordinary');
+  });
+
+  afterEach(() => {
+    for (const engine of engines) engine.stop();
+    for (const key of ROUTER_ENV) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    clearAttachCaches();
+  });
+
+  it('does not open a sensitive folder as the default project, and says why', async () => {
+    const viaLink = link(config, path.join(state.elsewhere, 'config'));
+    for (const searchFrom of [config, path.join(config, 'tool'), path.join(config, 'no-such-dir'), viaLink]) {
+      const engine = await open(searchFrom);
+      const result = await node(engine, 'readToken');
+      expect(result.text, searchFrom).not.toContain(TOKEN);
+      expect(engine.hasDefaultCodeGraph(), searchFrom).toBe(false);
+      // The no-default-project guidance: success-shaped, never isError.
+      expect(result.isError, searchFrom).toBeFalsy();
+      expect(result.text, searchFrom).toContain('No SpannerCG project is loaded');
+      expect(result.text, searchFrom).toMatch(/sensitive directory/i);
+    }
+  }, 60_000);
+
+  it('still opens an ordinary project as the default project', async () => {
+    const engine = await open(state.project);
+    expect(engine.hasDefaultCodeGraph()).toBe(true);
+    expect((await node(engine, 'serveApp')).text).toContain('serveApp');
+  }, 60_000);
+
+  it('keeps cross-repo queries working when the default project is refused', async () => {
+    // A shared instance at a dead endpoint: a bound router fails to reach it,
+    // an unbound one says it isn't bound.
+    process.env.SPANNERCG_SPANNER_BACKEND = 'omni';
+    process.env.SPANNERCG_SPANNER_ENDPOINT = '127.0.0.1:1';
+    process.env.SPANNERCG_REGISTRY_DATABASE = 'codegraph-registry';
+    clearAttachCaches();
+    const engine = await open(config);
+    const result = await engine.getToolHandler().execute('spannercg_explore', { query: 'x', repo: 'valkey' });
+    expect(engine.hasDefaultCodeGraph()).toBe(false);
+    expect(result.content[0]!.text).not.toContain("isn't bound to a shared instance");
+  }, 60_000);
+
+  // The real `serve --mcp`, with daemon sharing on: the launcher keys its
+  // shared daemon on the root it resolves from the cwd or --path.
+  it('starts no daemon for a sensitive cwd or --path', async () => {
+    const launches: Array<[string, string, string[]]> = [
+      ['cwd', config, []],
+      ['--path', state.elsewhere, ['--path', config]],
+    ];
+    for (const [source, cwd, args] of launches) {
+      const env: NodeJS.ProcessEnv = { ...process.env, SPANNERCG_DAEMON_IDLE_TIMEOUT_MS: '1000' };
+      delete env.SPANNERCG_NO_DAEMON;
+      delete env.SPANNERCG_DAEMON_INTERNAL;
+      const child = spawn(process.execPath, [path.join(DIST, 'bin', 'codegraph.js'), 'serve', '--mcp', ...args], { cwd, env });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (chunk) => { out += chunk; });
+      child.stderr.on('data', (chunk) => { err += chunk; });
+      const send = (message: object): void => { child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); };
+      const reply = async (id: number) => {
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          for (const line of out.split('\n').slice(0, -1)) {
+            const message = JSON.parse(line);
+            if (message.id === id && message.result) return message.result;
+          }
+          if (Date.now() > deadline) throw new Error(`${source}: no reply ${id}; stderr: ${err}`);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      };
+      try {
+        send({ id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '0' } } });
+        send({ method: 'notifications/initialized' });
+        send({ id: 1, method: 'tools/call', params: { name: 'spannercg_explore', arguments: { query: 'readToken' } } });
+        const init = await reply(0);
+        const result = await reply(1);
+        expect(result.content[0].text, source).not.toContain(TOKEN);
+        expect(result.content[0].text, source).toContain('No SpannerCG project is loaded');
+        expect(init.instructions, source).toContain('there is no default local project');
+        expect(fs.existsSync(getDaemonRuntimeDir(config)), source).toBe(false);
+      } finally {
+        const closed = once(child, 'close');
+        child.kill('SIGKILL');
+        await closed;
+      }
+    }
+  }, 120_000);
 });
 
 describe('MCP Input Validation', () => {

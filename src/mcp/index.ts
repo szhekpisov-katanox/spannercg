@@ -45,7 +45,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn, StdioOptions } from 'child_process';
-import { findNearestCodeGraphRoot, getCodeGraphDir, isInitialized } from '../directory';
+import { getCodeGraphDir, isInitialized, resolveServableRoot } from '../directory';
 import { StdioTransport } from './transport';
 import { MCPEngine } from './engine';
 import { MCPSession } from './session';
@@ -155,7 +155,8 @@ export function watchdogProgressPaths(root: string | null): { progressPaths?: st
  * Resolve the project root the daemon machinery should key on. Returns
  * `null` when no `.spannercg/` is reachable from the candidate path — in
  * that case the caller must run in direct mode, since the daemon lockfile
- * and socket both live under `.spannercg/`.
+ * and socket both live under `.spannercg/`. A sensitive folder is `null` too,
+ * so no daemon is ever started for one.
  *
  * The result is canonicalized with `realpathSync` so every client converges on
  * the same socket/lock path regardless of how it expressed the path: a client
@@ -166,7 +167,7 @@ export function watchdogProgressPaths(root: string | null): { progressPaths?: st
  */
 function resolveDaemonRoot(explicitPath: string | null): string | null {
   const candidate = explicitPath ?? process.cwd();
-  const root = findNearestCodeGraphRoot(candidate);
+  const { root } = resolveServableRoot(candidate);
   if (!root) return null;
   try { return fs.realpathSync(root); } catch { return root; }
 }
@@ -424,6 +425,13 @@ export class MCPServer {
     // In daemon mode stderr IS `.spannercg/daemon.log`; stamp every line so
     // kills/restarts can be placed in time (#1431 — the log was undatable).
     timestampStderrLines();
+    // Launchers never start a daemon for a sensitive folder (resolveDaemonRoot).
+    // One started by hand leaves rather than take the lock and serve nothing.
+    const { refusal } = resolveServableRoot(this.projectPath ?? process.cwd());
+    if (refusal) {
+      process.stderr.write(`[SpannerCG daemon] ${refusal}; exiting.\n`);
+      process.exit(0);
+    }
     const root = resolveDaemonRoot(this.projectPath) ?? this.projectPath ?? process.cwd();
     for (let attempt = 0; attempt < TAKEOVER_MAX_RETRIES; attempt++) {
       const lock = tryAcquireDaemonLock(root);
